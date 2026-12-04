@@ -1,4 +1,4 @@
-<#
+﻿<#
   PDF Atölyesi — Windows derleme betiği (yerel bilgisayar ve GitHub Actions aynı betiği kullanır)
 
   Gerekenler (bir kez kurulur):
@@ -34,13 +34,57 @@ function Enter-VsDev {
     $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if (-not $vs) { throw "Visual Studio'da C++ araçları yok. Visual Studio Installer'dan 'C++ ile masaüstü geliştirme'yi ekleyin." }
     $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
-    cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+    # SDK sürümünü açıkça ver: aksi halde vcvars eski (8.1) SDK'yı seçebilir
+    cmd /c "`"$vcvars`" $($Sdk.Version) >nul && set" | ForEach-Object {
         if ($_ -match "^([^=]+)=(.*)$") { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
     }
 }
 
+# ---------------------------------------------------------------- Windows SDK
+# C/C++ standart başlıkları (stddef.h, stdio.h, windows.h...) Windows 10/11 SDK ile gelir.
+function Find-WindowsSdk {
+    $kokler = @()
+    foreach ($anahtar in @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\Microsoft SDKs\Windows\v10.0",
+                           "HKLM:\SOFTWARE\Microsoft\Microsoft SDKs\Windows\v10.0")) {
+        $k = Get-ItemProperty -Path $anahtar -ErrorAction SilentlyContinue
+        if ($k -and $k.InstallationFolder) { $kokler += $k.InstallationFolder }
+    }
+    $kokler += "${env:ProgramFiles(x86)}\Windows Kits\10\"
+    foreach ($kok in $kokler | Select-Object -Unique) {
+        $inc = Join-Path $kok "Include"
+        if (-not (Test-Path $inc)) { continue }
+        $surum = Get-ChildItem $inc -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match "^10\.0\.\d+\.\d+$" -and
+                           (Test-Path (Join-Path $_.FullName "ucrt\stddef.h")) -and
+                           (Test-Path (Join-Path $_.FullName "um\windows.h")) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+        if ($surum) { return @{ Root = $kok; Version = $surum.Name } }
+    }
+    return $null
+}
+
+Adim "Windows SDK"
+$Sdk = Find-WindowsSdk
+if (-not $Sdk) {
+    Write-Host @"
+
+Windows 10/11 SDK bulunamadı. Derleyicinin standart başlık dosyaları (stddef.h, stdio.h,
+windows.h) bu pakettedir. Kurmak için:
+  1. Başlat menüsünden 'Visual Studio Installer'ı açın.
+  2. Kurulu Visual Studio / Build Tools için 'Değiştir'e tıklayın.
+  3. 'Tek tek bileşenler' sekmesinde 'Windows 11 SDK' (en yeni sürüm) işaretleyin.
+     (veya 'C++ ile masaüstü geliştirme' iş yükünün sağ panelinde Windows 11 SDK seçili olsun)
+  4. 'Değiştir' ile kurun, bu pencereyi kapatıp derle.bat'ı yeniden çalıştırın.
+"@ -ForegroundColor Yellow
+    throw "Windows 10/11 SDK kurulu değil."
+}
+Write-Host "Windows SDK $($Sdk.Version)  ($($Sdk.Root))"
+
 Adim "Visual Studio ortamı"
 Enter-VsDev
+if (-not ($env:INCLUDE -like "*ucrt*")) {
+    throw "Visual Studio ortamı Windows SDK'yı görmüyor. Visual Studio Installer'dan Windows 11 SDK'yı kurun."
+}
 foreach ($arac in @("git", "cmake", "ninja", "msbuild")) {
     if (-not (Get-Command $arac -ErrorAction SilentlyContinue)) { throw "'$arac' bulunamadı." }
 }
@@ -77,9 +121,14 @@ if (-not (Test-Path (Join-Path $MuInst "lib\libmupdf.lib"))) {
 </Project>
 "@ | Set-Content -Encoding UTF8 $props
     $sln = Join-Path $MuSrc "platform\win32\mupdf.sln"
+    # Önceki başarısız denemenin ara dosyalarını temizle
+    foreach ($ara in @("platform\win32\x64", "platform\win32\Release")) {
+        $y = Join-Path $MuSrc $ara
+        if (Test-Path $y) { Remove-Item -Recurse -Force $y }
+    }
     msbuild $sln /m /nologo /verbosity:minimal /t:libmupdf `
         /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 `
-        /p:WindowsTargetPlatformVersion=10.0 "/p:ForceImportAfterCppTargets=$props"
+        "/p:WindowsTargetPlatformVersion=$($Sdk.Version)" "/p:ForceImportAfterCppTargets=$props"
     if ($LASTEXITCODE -ne 0) { throw "MuPDF derlenemedi." }
     New-Item -ItemType Directory -Force -Path (Join-Path $MuInst "lib") | Out-Null
     Copy-Item -Recurse -Force (Join-Path $MuSrc "include") $MuInst

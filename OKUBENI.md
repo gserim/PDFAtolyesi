@@ -43,6 +43,7 @@ scripts/       Windows ve Linux derleme betikleri
 ### Yol 2 — Kendi bilgisayarınızda
 1. Bir kez kurun:
    - **Build Tools for Visual Studio 2022** (veya VS 2022 Community) → "C++ ile masaüstü geliştirme"
+     iş yükü **ve Windows 11 SDK** (Visual Studio Installer → Değiştir → Tek tek bileşenler)
    - **Git** ve **Python 3** (Python yalnızca Qt'yi indirmek için kullanılır)
 2. `derle.bat` dosyasına çift tıklayın. Qt ve MuPDF `deps\` klasörüne indirilir ve derlenir
    (ilk seferde 20-40 dakika, sonra birkaç dakika).
