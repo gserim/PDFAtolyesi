@@ -1,0 +1,130 @@
+#pragma once
+// Sayfa görüntüleyici: kesintisiz / tek / iki sayfa düzeni, yakınlaştırma, araç etkileşimi.
+// Çizim yalnızca görünen sayfalar için yapılır ve önbelleğe alınır.
+
+#include <QAbstractScrollArea>
+#include <QHash>
+#include <QList>
+#include <QPixmap>
+#include <QPointF>
+#include <QRectF>
+#include <functional>
+
+namespace pa {
+class Document;
+}
+
+namespace pa::ui {
+
+enum class Tool {
+    Hand, TextSelect, Snapshot, Zoom,
+    // sonraki aşamalarda doldurulacak genel araçlar
+    Rect, Line, Freehand, Click
+};
+
+class PageView : public QAbstractScrollArea {
+    Q_OBJECT
+public:
+    enum class Layout { Continuous, Single, TwoUp };
+    enum class Fit { None, Width, Page };
+
+    explicit PageView(QWidget *parent = nullptr);
+
+    void setDocument(Document *doc);
+    void documentChanged();           // içerik değişti: önbelleği boşalt, yeniden yerleştir
+
+    double zoom() const { return m_zoom; }
+    void setZoom(double z, const QPoint &anchor = QPoint(-1, -1));
+    void setFit(Fit f);
+    Fit fit() const { return m_fit; }
+    Layout layout() const { return m_layout; }
+    void setLayout(Layout l);
+
+    int currentPage() const;
+    void goToPage(int page, const QPointF &pagePos = QPointF(-1, -1));
+
+    void setTool(Tool t);
+    Tool tool() const { return m_tool; }
+    void setInvert(bool on);
+    bool invert() const { return m_invert; }
+    void setShowAnnotations(bool on);
+    bool showAnnotations() const { return m_annots; }
+
+    // Arama vurguları: (sayfa, dikdörtgen) ve etkin sonuç indeksi
+    void setHighlights(const QList<QPair<int, QRectF>> &hits, int active);
+
+    // Sayfa üzerine ek çizim (seçim kutuları vb.) için kanca
+    std::function<void(QPainter &, int page, double zoom)> overlay;
+
+    QRectF pageRectInView(int page) const;
+    bool viewToPage(const QPoint &p, int &page, QPointF &pos) const;
+
+signals:
+    void currentPageChanged(int page);
+    void zoomChanged(double zoom);
+    void clicked(int page, QPointF pos, Qt::KeyboardModifiers mods);
+    void doubleClicked(int page, QPointF pos);
+    void rectSelected(Tool tool, int page, QRectF rect);
+    void lineDrawn(int page, QPointF from, QPointF to);
+    void freehandDrawn(int page, QList<QPointF> points);
+    void contextMenuAt(int page, QPointF pos, QPoint globalPos);
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
+    void scrollContentsBy(int dx, int dy) override;
+    void wheelEvent(QWheelEvent *) override;
+    void mousePressEvent(QMouseEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void mouseReleaseEvent(QMouseEvent *) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
+    void keyPressEvent(QKeyEvent *) override;
+    void contextMenuEvent(QContextMenuEvent *) override;
+
+private:
+    void relayout();
+    void updateScrollBars();
+    QPixmap pagePixmap(int page);
+    void checkCurrentPage();
+    void applyFit();
+    void updateCursor();
+    QPoint offset() const;
+
+    Document *m_doc = nullptr;
+    double m_zoom = 1.0;
+    Fit m_fit = Fit::Width;
+    Layout m_layout = Layout::Continuous;
+    Tool m_tool = Tool::Hand;
+    bool m_invert = false;
+    bool m_annots = true;
+    int m_singlePage = 0;
+    int m_lastPage = -1;
+    QList<QRectF> m_rects;      // içerik koordinatında sayfa kutuları (piksel)
+    QSize m_contentSize;
+
+    // önbellek
+    struct Anahtar {
+        int page; int zoom; bool invert; bool annots;
+        bool operator==(const Anahtar &o) const = default;
+    };
+    friend size_t qHash(const Anahtar &k, size_t seed) noexcept
+    {
+        return qHashMulti(seed, k.page, k.zoom, k.invert, k.annots);
+    }
+    QHash<Anahtar, QPixmap> m_cache;
+    QList<Anahtar> m_lru;
+    quint64 m_cacheRevision = 0;
+
+    QList<QPair<int, QRectF>> m_hits;
+    int m_activeHit = -1;
+
+    // fare durumu
+    bool m_pressed = false;
+    QPoint m_pressView, m_lastView;
+    QPoint m_scrollStart;
+    int m_dragPage = -1;
+    QPointF m_dragStart, m_dragNow;
+    QList<QPointF> m_path;
+};
+
+} // namespace pa::ui

@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/">
+        <file>fonts/fa-solid.ttf</file>
+        <file>fonts/fa-solid.json</file>
+        <file>fonts/fa-brands.ttf</file>
+        <file>fonts/fa-brands.json</file>
+        <file>app.png</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,67 @@
+cmake_minimum_required(VERSION 3.21)
+project(PDFAtolyesi VERSION 3.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+
+if(MSVC)
+    add_compile_options(/utf-8 /W3 /permissive-)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX UNICODE _UNICODE)
+else()
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+endif()
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Concurrent)
+
+# ---------------- MuPDF ----------------
+set(MUPDF_ROOT "" CACHE PATH "MuPDF kurulum klasörü (include/ ve lib/ içerir)")
+include(cmake/MuPDF.cmake)
+
+# ---------------- çekirdek (arayüzden bağımsız) ----------------
+add_library(pdfcore STATIC
+    src/core/MuContext.cpp
+    src/core/Document.cpp
+    src/core/PageOps.cpp
+    src/core/Outline.cpp
+)
+target_include_directories(pdfcore PUBLIC src)
+target_link_libraries(pdfcore PUBLIC Qt6::Core Qt6::Gui MuPDF::MuPDF)
+
+# ---------------- uygulama ----------------
+set(UI_SOURCES
+    src/main.cpp
+    src/ui/Icons.cpp
+    src/ui/Theme.cpp
+    src/ui/Ribbon.cpp
+    src/ui/QuickBar.cpp
+    src/ui/Backstage.cpp
+    src/ui/PageView.cpp
+    src/ui/DocumentTab.cpp
+    src/ui/Panels.cpp
+    src/ui/StartPage.cpp
+    src/ui/Dialogs.cpp
+    src/ui/MainWindow.cpp
+    src/ui/MainWindowActions.cpp
+    resources/resources.qrc
+)
+if(WIN32)
+    list(APPEND UI_SOURCES resources/app.rc)
+endif()
+
+add_executable(PDFAtolyesi WIN32 ${UI_SOURCES})
+target_link_libraries(PDFAtolyesi PRIVATE pdfcore Qt6::Widgets Qt6::PrintSupport Qt6::Concurrent)
+target_compile_definitions(PDFAtolyesi PRIVATE PROJECT_VERSION="${PROJECT_VERSION}")
+
+# ---------------- testler ----------------
+option(PDFATOLYESI_TESTS "Çekirdek testlerini derle" ON)
+if(PDFATOLYESI_TESTS)
+    enable_testing()
+    add_executable(core_tests tests/core_tests.cpp)
+    target_link_libraries(core_tests PRIVATE pdfcore)
+    target_compile_definitions(core_tests PRIVATE FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME core_tests COMMAND core_tests)
+endif()
+
+install(TARGETS PDFAtolyesi RUNTIME DESTINATION .)
