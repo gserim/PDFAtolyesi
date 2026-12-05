@@ -139,8 +139,12 @@ if (-not (Test-Path (Join-Path $MuInst "lib\libmupdf.lib"))) {
 # ---------------------------------------------------------------- PDF Atölyesi
 Adim "PDF Atölyesi derleniyor"
 $Build = Join-Path $Root "build"
+# OCR yalnızca MuPDF Tesseract ile derlendiyse açılır
+$Ocr = "OFF"
+if (Test-Path (Join-Path $MuInst "lib\libtesseract.lib")) { $Ocr = "ON" }
+else { Write-Host "Uyarı: libtesseract.lib bulunamadı; OCR kapalı derlenecek." -ForegroundColor Yellow }
 cmake -S $Root -B $Build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-    "-DCMAKE_PREFIX_PATH=$QtDir" "-DMUPDF_ROOT=$MuInst"
+    "-DCMAKE_PREFIX_PATH=$QtDir" "-DMUPDF_ROOT=$MuInst" "-DPA_OCR=$Ocr"
 if ($LASTEXITCODE -ne 0) { throw "CMake yapılandırması başarısız." }
 cmake --build $Build --parallel
 if ($LASTEXITCODE -ne 0) { throw "Derleme başarısız." }
@@ -164,6 +168,20 @@ if ($env:VCToolsRedistDir) {
     Get-ChildItem -Recurse (Join-Path $env:VCToolsRedistDir "x64") -Filter "*.dll" |
         Where-Object { $_.FullName -match "Microsoft\.VC\d+\.CRT" } |
         Copy-Item -Destination $Dist -Force
+}
+# OCR dil dosyaları (Türkçe + İngilizce, tessdata_fast)
+if ($Ocr -eq "ON") {
+    $Tess = Join-Path $Deps "tessdata"
+    New-Item -ItemType Directory -Force -Path $Tess | Out-Null
+    foreach ($dil in @("tur", "eng")) {
+        $hedef = Join-Path $Tess "$dil.traineddata"
+        if (-not (Test-Path $hedef)) {
+            Adim "OCR dil dosyası indiriliyor: $dil"
+            Invoke-WebRequest -UseBasicParsing -OutFile $hedef `
+                "https://github.com/tesseract-ocr/tessdata_fast/raw/main/$dil.traineddata"
+        }
+    }
+    Copy-Item -Recurse -Force $Tess (Join-Path $Dist "tessdata")
 }
 foreach ($f in @("LICENSE", "OKUBENI.md")) {
     if (Test-Path (Join-Path $Root $f)) { Copy-Item (Join-Path $Root $f) $Dist }

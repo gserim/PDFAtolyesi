@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QImage>
 #include <QMainWindow>
 #include <QSet>
 #include <QSettings>
@@ -29,9 +30,12 @@ class QuickBar;
 class Ribbon;
 class RibbonPage;
 class StartPage;
+class Speech;
+class PropertiesPanel;
 class ThumbnailPanel;
 enum class Tool;
 enum class AnnotTool;
+enum class EditTool;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -142,6 +146,24 @@ private:
     void pasteFromClipboard();
     QString authorName() const;
 
+    // ---- düzenleme, form, güvenlik, dönüştürme (MainWindowTools.cpp) ----
+    QAction *editToolAction(const QString &id, const QString &text, const QString &iconName, EditTool tool,
+                            const QString &hint, const QKeySequence &key = {});
+    void buildToolActions();
+    QList<int> askPages(const QVariantMap &v, const QString &key = QStringLiteral("sayfalar"));
+    bool runWithProgress(const QString &title, const std::function<void(const std::function<bool(int, int)> &)> &fn);
+    void openResult(const QString &path, const QString &message);
+    QString saveTarget(const QString &title, const QString &suffix, const QString &filter);
+    QString tessdataDir() const;
+    void signDocument(DocumentTab *t, int page, QRectF rect, int fieldId);
+    void verifySignatures();
+    void createCertificate();
+    void runOcr();
+    void compareDocuments();
+    void showToolsCenter();
+    void showGuide();
+    void readAloud();
+
     QSettings m_settings;
     QuickBar *m_quick = nullptr;
     Ribbon *m_ribbon = nullptr;
@@ -172,6 +194,10 @@ private:
     QColor m_stampColor;
     QString m_stampImage;                      // özel resim damgası yolu
     bool m_stampDated = false;
+    QImage m_pendingImage;                     // Resim Ekle ile seçilen resim
+    Speech *m_speech = nullptr;
+    PropertiesPanel *m_props = nullptr;
+    QDockWidget *m_dockProps = nullptr;
     QSpinBox *m_pageSpin = nullptr;
     QSpinBox *m_goSpin = nullptr;
     QLabel *m_pageTotal = nullptr;

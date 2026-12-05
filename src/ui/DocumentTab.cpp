@@ -9,13 +9,20 @@
 #include <QFontMetricsF>
 #include <QInputDialog>
 #include <QLineF>
+#include <QLineEdit>
 #include <QLocale>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QMenu>
 #include <QSaveFile>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <cmath>
 
+#include "core/Editing.h"
+#include "core/Forms.h"
+#include "core/PageMarks.h"
 #include "ui/AnnotDialogs.h"
 #include "ui/Dialogs.h"
 #include "ui/Icons.h"
@@ -39,17 +46,61 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     connect(m_view, &PageView::freehandDrawn, this, &DocumentTab::onFreehand);
     connect(m_view, &PageView::polyDrawn, this, &DocumentTab::onPoly);
     connect(m_view, &PageView::contextMenuAt, this, &DocumentTab::onContextMenu);
-    connect(m_view, &PageView::annotActivated, this, &DocumentTab::editAnnot);
-    connect(m_view, &PageView::deleteRequested, this, &DocumentTab::deleteSelectedAnnot);
+    connect(m_view, &PageView::annotActivated, this, [this](int page, int id) {
+        if (selectionIsField())
+            editField(page, id);
+        else
+            editAnnot(page, id);
+    });
+    connect(m_view, &PageView::deleteRequested, this, [this] {
+        if (selectionIsField()) {
+            const int page = m_view->selectedPage(), id = m_view->selectedId();
+            m_view->clearSelection();
+            run([&] { forms::remove(*m_doc, page, id); }, tr("Alan silindi."));
+        } else {
+            deleteSelectedAnnot();
+        }
+    });
+    connect(m_view->verticalScrollBar(), &QScrollBar::valueChanged, this, &DocumentTab::commitFieldEditor);
+    connect(m_view->horizontalScrollBar(), &QScrollBar::valueChanged, this, &DocumentTab::commitFieldEditor);
     connect(m_view, &PageView::escapePressed, this, &DocumentTab::escapePressed);
     connect(m_view, &PageView::selectionChanged, this, &DocumentTab::annotSelectionChanged);
     connect(m_view, &PageView::annotTransformed, this, [this](int page, int id, QRectF eski, QRectF yeni) {
-        run([&] { annots::transform(*m_doc, page, id, eski, yeni); });
+        if (selectionIsField())
+            run([&] { forms::setRect(*m_doc, page, id, yeni); });
+        else
+            run([&] { annots::transform(*m_doc, page, id, eski, yeni); });
     });
+    // form alanlarını vurgula
+    m_view->overlay = [this](QPainter &p, int page, double zoom) {
+        if (!m_showFields || !m_doc->isPdf())
+            return;
+        if (m_fieldRev != m_doc->revision()) {
+            m_fieldRects.clear();
+            m_fieldRev = m_doc->revision();
+        }
+        if (!m_fieldRects.contains(page)) {
+            try {
+                m_fieldRects.insert(page, forms::widgetRects(*m_doc, page));
+            } catch (const std::exception &) {
+                m_fieldRects.insert(page, {});
+            }
+        }
+        p.save();
+        p.setPen(QPen(QColor(30, 110, 220, 200), 1));
+        for (const QRectF &r : m_fieldRects.value(page)) {
+            const QRectF v(r.topLeft() * zoom, r.size() * zoom);
+            p.fillRect(v, QColor(120, 170, 255, 60));
+            p.drawRect(v);
+        }
+        p.restore();
+    };
 
     // görüntüleyicinin yorum seçimi için kancalar
     m_view->annotAt = [this](int page, QPointF pos) {
         try {
+            if (selectionIsField())
+                return forms::hitTest(*m_doc, page, pos);
             return annots::hitTest(*m_doc, page, pos, 3.0 / qMax(0.25, m_view->zoom()));
         } catch (const std::exception &) {
             return 0;
@@ -58,6 +109,10 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     m_view->annotBounds = [this](int page, int id) {
         AnnotInfo i;
         try {
+            if (selectionIsField()) {
+                forms::FieldInfo f;
+                return forms::find(*m_doc, page, id, f) ? f.rect : QRectF();
+            }
             if (annots::find(*m_doc, page, id, i))
                 return i.rect;
         } catch (const std::exception &) {
@@ -67,6 +122,8 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     m_view->annotResizable = [this](int page, int id) {
         AnnotInfo i;
         try {
+            if (selectionIsField())
+                return true;
             return annots::find(*m_doc, page, id, i) && i.resizable;
         } catch (const std::exception &) {
             return false;
@@ -74,6 +131,14 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     };
     m_view->tooltipAt = [this](int page, QPointF pos) -> QString {
         try {
+            if (m_view->tool() == Tool::Hand || selectionIsField()) {
+                if (int fid = forms::hitTest(*m_doc, page, pos)) {
+                    forms::FieldInfo f;
+                    if (forms::find(*m_doc, page, fid, f))
+                        return QStringLiteral("<b>%1</b> (%2)%3").arg(f.name.toHtmlEscaped(), forms::typeName(f.type),
+                                                                    f.tooltip.isEmpty() ? QString() : QStringLiteral("<br>") + f.tooltip.toHtmlEscaped());
+                }
+            }
             if (int id = annots::hitTest(*m_doc, page, pos)) {
                 AnnotInfo i;
                 if (annots::find(*m_doc, page, id, i)) {
@@ -250,6 +315,7 @@ void DocumentTab::setAnnotTool(AnnotTool t)
     m_annotTool = t;
     if (t == AnnotTool::None)
         return;
+    m_editTool = EditTool::None;
     Tool hareket = Tool::Rect;
     Preview on = Preview::Box;
     switch (t) {
@@ -403,6 +469,10 @@ void DocumentTab::placeImage(int page, QRectF area, bool clicked)
 
 void DocumentTab::onRect(Tool tool, int page, QRectF rect)
 {
+    if (m_editTool != EditTool::None) {
+        handleEditRect(page, rect, false);
+        return;
+    }
     if (m_annotTool != AnnotTool::None) {
         const AnnotStyle st = style(m_annotTool);
         int id = 0;
@@ -606,6 +676,16 @@ void DocumentTab::onPoly(int page, const QList<QPointF> &pts)
 
 void DocumentTab::onClick(int page, QPointF pos, Qt::KeyboardModifiers)
 {
+    commitFieldEditor();
+    if (m_editTool != EditTool::None) {
+        switch (m_editTool) {
+        case EditTool::TextEdit: editTextAt(page, pos, false); break;
+        case EditTool::ParagraphEdit: editTextAt(page, pos, true); break;
+        case EditTool::FieldSelect: break;
+        default: handleEditRect(page, QRectF(pos, QSizeF()), true); break;
+        }
+        return;
+    }
     if (m_annotTool != AnnotTool::None) {
         const AnnotStyle st = style(m_annotTool);
         int id = 0;
@@ -654,6 +734,8 @@ void DocumentTab::onClick(int page, QPointF pos, Qt::KeyboardModifiers)
         return;
     }
     if (m_view->tool() != Tool::Hand)
+        return;
+    if (fillField(page, pos))
         return;
     LinkInfo l;
     try {
@@ -823,6 +905,386 @@ void DocumentTab::onContextMenu(int page, QPointF pos, QPoint global)
         emit status(tr("Sayfa metni kopyalandı."), 3000);
     });
     m.exec(global);
+}
+
+// ---------------------------------------------------------------- düzenleme ve formlar
+
+void DocumentTab::setEditTool(EditTool t)
+{
+    commitFieldEditor();
+    m_editTool = t;
+    if (t == EditTool::None)
+        return;
+    m_annotTool = AnnotTool::None;
+    m_mode = Mode::Normal;
+    Tool hareket = Tool::Rect;
+    switch (t) {
+    case EditTool::TextEdit: case EditTool::ParagraphEdit: hareket = Tool::Click; break;
+    case EditTool::FieldSelect: hareket = Tool::Select; break;
+    default: hareket = Tool::Rect; break;
+    }
+    m_view->setTool(hareket);
+    m_view->setPreview(Preview::Box);
+    if (t == EditTool::FieldSelect || (t >= EditTool::FieldText && t <= EditTool::FieldDate))
+        setShowFields(true);
+}
+
+void DocumentTab::setShowFields(bool on)
+{
+    m_showFields = on;
+    m_fieldRects.clear();
+    m_view->viewport()->update();
+}
+
+void DocumentTab::editTextAt(int page, QPointF pos, bool paragraph)
+{
+    edit::TextBlock b;
+    try {
+        b = edit::textBlockAt(*m_doc, page, pos, paragraph);
+    } catch (const std::exception &e) {
+        warn(this, QString::fromUtf8(e.what()));
+        return;
+    }
+    if (!b.valid()) {
+        emit status(tr("Burada düzenlenebilir metin yok. Taranmış sayfalarda önce OCR uygulayın."), 5000);
+        return;
+    }
+    const QString aile = b.mono ? tr("Sabit genişlik") : b.serif ? tr("Tırnaklı (serif)") : tr("Tırnaksız (sans)");
+    QVariantMap v = askForm(this, paragraph ? tr("Paragrafı Düzenle") : tr("Metni Düzenle"),
+                            {{Field::MultiLine, QStringLiteral("t"), tr("Metin"), b.text},
+                             {Field::Real, QStringLiteral("b"), tr("Yazı boyutu (pt)"), b.fontSize, {}, {}, 3, 200},
+                             {Field::Color, QStringLiteral("r"), tr("Renk"), b.color},
+                             {Field::Choice, QStringLiteral("a"), tr("Yazı tipi"), aile,
+                              {tr("Tırnaksız (sans)"), tr("Tırnaklı (serif)"), tr("Sabit genişlik")}},
+                             {Field::Check, QStringLiteral("k"), tr("Kalın"), b.bold},
+                             {Field::Check, QStringLiteral("i"), tr("İtalik"), b.italic}},
+                            tr("Özgün yazı tipi belgede yalnızca kullanılan harfleri içerdiği için yeni metin seçilen "
+                               "standart yazı tipiyle yazılır. Özgün yazı tipi: %1").arg(b.fontName.isEmpty() ? tr("bilinmiyor") : b.fontName),
+                            520);
+    if (v.isEmpty())
+        return;
+    edit::TextBlock y = b;
+    y.text = v[QStringLiteral("t")].toString();
+    y.fontSize = v[QStringLiteral("b")].toDouble();
+    y.color = v[QStringLiteral("r")].value<QColor>();
+    const QString sa = v[QStringLiteral("a")].toString();
+    y.serif = sa == tr("Tırnaklı (serif)");
+    y.mono = sa == tr("Sabit genişlik");
+    y.bold = v[QStringLiteral("k")].toBool();
+    y.italic = v[QStringLiteral("i")].toBool();
+    y.rect = QRectF();
+    run([&] { edit::replaceTextBlock(*m_doc, b, y); }, tr("Metin güncellendi."));
+}
+
+bool DocumentTab::handleEditRect(int page, QRectF rect, bool clicked)
+{
+    using forms::FieldType;
+    auto alanBoyutu = [&](QSizeF s) {
+        if (clicked || rect.width() < 4 || rect.height() < 4)
+            rect = fitOnPage(page, QRectF(rect.topLeft(), s));
+    };
+    int id = 0;
+    switch (m_editTool) {
+    case EditTool::ObjectDelete: {
+        if (clicked)
+            return false;
+        QVariantMap v = askForm(this, tr("Alandaki İçeriği Sil"),
+                                {{Field::Check, QStringLiteral("m"), tr("Metin"), true},
+                                 {Field::Check, QStringLiteral("r"), tr("Resimler (alana dokunan resimler tamamen silinir)"), true},
+                                 {Field::Check, QStringLiteral("c"), tr("Çizimler ve şekiller"), true}});
+        if (v.isEmpty())
+            return true;
+        run([&] {
+            edit::deleteContent(*m_doc, page, rect, v[QStringLiteral("m")].toBool(), v[QStringLiteral("r")].toBool(),
+                                v[QStringLiteral("c")].toBool());
+        }, tr("Alandaki içerik silindi."));
+        return true;
+    }
+    case EditTool::InsertImage: {
+        const QImage img = pendingImage ? pendingImage() : QImage();
+        if (img.isNull())
+            return true;
+        const double oran = double(img.height()) / qMax(1, img.width());
+        QRectF kutu;
+        if (clicked || rect.width() < 8) {
+            const double w = qMin(250.0, img.width() * 0.75);
+            kutu = QRectF(rect.topLeft(), QSizeF(w, w * oran));
+        } else {
+            double w = rect.width(), h = w * oran;
+            if (h > rect.height()) {
+                h = rect.height();
+                w = h / oran;
+            }
+            kutu = QRectF(rect.topLeft(), QSizeF(w, h));
+        }
+        run([&] { marks::insertImage(*m_doc, page, fitOnPage(page, kutu), img); }, tr("Resim eklendi."));
+        return true;
+    }
+    case EditTool::InsertText: {
+        QVariantMap v = askForm(this, tr("Metin Ekle"),
+                                {{Field::MultiLine, QStringLiteral("t"), tr("Metin"), QString()},
+                                 {Field::Real, QStringLiteral("b"), tr("Yazı boyutu (pt)"), 12, {}, {}, 3, 200},
+                                 {Field::Color, QStringLiteral("r"), tr("Renk"), QColor(Qt::black)},
+                                 {Field::Choice, QStringLiteral("a"), tr("Yazı tipi"), tr("Tırnaksız (sans)"),
+                                  {tr("Tırnaksız (sans)"), tr("Tırnaklı (serif)"), tr("Sabit genişlik")}},
+                                 {Field::Check, QStringLiteral("k"), tr("Kalın"), false}},
+                                tr("Metin sayfa içeriğine eklenir (yorum değildir)."));
+        if (v.isEmpty() || v[QStringLiteral("t")].toString().trimmed().isEmpty())
+            return true;
+        const QString sa = v[QStringLiteral("a")].toString();
+        const QString aile = sa == tr("Tırnaklı (serif)") ? QStringLiteral("serif") : sa == tr("Sabit genişlik") ? QStringLiteral("monospace") : QStringLiteral("sans-serif");
+        QRectF kutu = rect;
+        if (clicked || rect.width() < 20)
+            kutu = QRectF(rect.topLeft(), QSizeF(m_doc->pageSize(page).width() - rect.left() - 20, 20));
+        run([&] {
+            marks::insertText(*m_doc, page, kutu, v[QStringLiteral("t")].toString(), v[QStringLiteral("b")].toDouble(),
+                              v[QStringLiteral("r")].value<QColor>(), aile, v[QStringLiteral("k")].toBool());
+        }, tr("Metin eklendi."));
+        return true;
+    }
+    case EditTool::Redact:
+        if (clicked)
+            return false;
+        run([&] { edit::markRedactions(*m_doc, page, {rect}); },
+            tr("Alan karartma için işaretlendi. Kalıcı olarak silmek için 'Tümünü Uygula'yı kullanın."));
+        return true;
+    case EditTool::SignArea:
+        alanBoyutu(QSizeF(180, 60));
+        if (signRequest)
+            signRequest(page, rect, 0);
+        return true;
+    case EditTool::FieldText: case EditTool::FieldDate: case EditTool::FieldButton: case EditTool::FieldCheck:
+    case EditTool::FieldRadio: case EditTool::FieldList: case EditTool::FieldCombo: case EditTool::FieldSignature: {
+        static const QHash<int, QPair<FieldType, QSizeF>> turler = {
+            {int(EditTool::FieldText), {FieldType::Text, QSizeF(160, 22)}},
+            {int(EditTool::FieldDate), {FieldType::Date, QSizeF(100, 22)}},
+            {int(EditTool::FieldButton), {FieldType::PushButton, QSizeF(90, 24)}},
+            {int(EditTool::FieldCheck), {FieldType::CheckBox, QSizeF(14, 14)}},
+            {int(EditTool::FieldRadio), {FieldType::Radio, QSizeF(14, 14)}},
+            {int(EditTool::FieldList), {FieldType::ListBox, QSizeF(150, 64)}},
+            {int(EditTool::FieldCombo), {FieldType::ComboBox, QSizeF(150, 22)}},
+            {int(EditTool::FieldSignature), {FieldType::Signature, QSizeF(180, 56)}},
+        };
+        const auto tur = turler.value(int(m_editTool));
+        alanBoyutu(tur.second);
+        QString ad;
+        QStringList secenekler;
+        if (tur.first == FieldType::Radio) {
+            bool ok = false;
+            ad = QInputDialog::getText(this, tr("Radyo Düğmesi"), tr("Grup adı (aynı gruptaki düğmelerden yalnızca biri seçilir):"),
+                                       QLineEdit::Normal, m_lastRadioGroup.isEmpty() ? QStringLiteral("Grup1") : m_lastRadioGroup, &ok);
+            if (!ok || ad.trimmed().isEmpty())
+                return true;
+            m_lastRadioGroup = ad.trimmed();
+        } else if (tur.first == FieldType::ListBox || tur.first == FieldType::ComboBox) {
+            bool ok = false;
+            const QString s = askText(this, tr("Seçenekler"), tr("Her satıra bir seçenek yazın:"), tr("Seçenek 1\nSeçenek 2\nSeçenek 3"), true, &ok);
+            if (!ok)
+                return true;
+            for (const QString &x : s.split(QLatin1Char('\n')))
+                if (!x.trimmed().isEmpty())
+                    secenekler.append(x.trimmed());
+        }
+        run([&] { id = forms::create(*m_doc, page, rect, tur.first, ad, secenekler); });
+        if (id) {
+            forms::FieldInfo f;
+            forms::find(*m_doc, page, id, f);
+            created(page, id, tr("Alan eklendi: %1 (çift tıklayarak özelliklerini düzenleyin)").arg(f.name));
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+void DocumentTab::commitFieldEditor()
+{
+    if (!m_fieldEditor)
+        return;
+    QWidget *e = m_fieldEditor;
+    m_fieldEditor = nullptr;
+    const int page = e->property("sayfa").toInt(), id = e->property("alan").toInt();
+    QString deger;
+    if (auto *le = qobject_cast<QLineEdit *>(e))
+        deger = le->text();
+    else if (auto *pe = qobject_cast<QPlainTextEdit *>(e))
+        deger = pe->toPlainText();
+    const bool degisti = deger != e->property("eski").toString() && !e->property("iptal").toBool();
+    e->hide();
+    e->deleteLater();
+    if (degisti)
+        run([&] { forms::setValue(*m_doc, page, id, deger); });
+}
+
+bool DocumentTab::fillField(int page, QPointF pos)
+{
+    if (!m_doc->isPdf())
+        return false;
+    int id = 0;
+    forms::FieldInfo f;
+    try {
+        id = forms::hitTest(*m_doc, page, pos);
+        if (!id || !forms::find(*m_doc, page, id, f))
+            return false;
+    } catch (const std::exception &) {
+        return false;
+    }
+    using forms::FieldType;
+    if (f.readOnly && f.type != FieldType::Signature) {
+        emit status(tr("Bu alan salt okunur."), 3000);
+        return true;
+    }
+    switch (f.type) {
+    case FieldType::CheckBox:
+        run([&] { forms::setChecked(*m_doc, page, id, !f.checked); });
+        return true;
+    case FieldType::Radio:
+        if (!f.checked)
+            run([&] { forms::setChecked(*m_doc, page, id, true); });
+        return true;
+    case FieldType::ComboBox: case FieldType::ListBox: {
+        QMenu m(this);
+        for (const QString &o : f.options) {
+            QAction *x = m.addAction(o);
+            x->setCheckable(true);
+            x->setChecked(o == f.value);
+        }
+        const QRectF v = m_view->pageRectInView(page);
+        QAction *secilen = m.exec(m_view->viewport()->mapToGlobal(QPoint(int(v.left() + f.rect.left() * m_view->zoom()),
+                                                                          int(v.top() + f.rect.bottom() * m_view->zoom()))));
+        if (secilen && secilen->text() != f.value) {
+            const QString deger = secilen->text();
+            run([&] { forms::setValue(*m_doc, page, id, deger); });
+        }
+        return true;
+    }
+    case FieldType::Signature:
+        if (f.isSigned)
+            emit status(tr("Bu alan imzalanmış. Ayrıntılar için Koruma > Tüm İmzaları Doğrula."), 5000);
+        else if (signRequest)
+            signRequest(page, f.rect, id);
+        return true;
+    case FieldType::Text: case FieldType::Date: {
+        const QRectF sayfa = m_view->pageRectInView(page);
+        const QRect g = QRectF(sayfa.topLeft() + f.rect.topLeft() * m_view->zoom(), f.rect.size() * m_view->zoom()).toRect();
+        QWidget *e = nullptr;
+        if (f.multiline) {
+            auto *pe = new QPlainTextEdit(f.value, m_view->viewport());
+            e = pe;
+        } else {
+            auto *le = new QLineEdit(f.value, m_view->viewport());
+            if (f.maxLength > 0)
+                le->setMaxLength(f.maxLength);
+            if (f.password)
+                le->setEchoMode(QLineEdit::Password);
+            if (f.type == FieldType::Date)
+                le->setPlaceholderText(f.dateFormat.isEmpty() ? QStringLiteral("gg.aa.yyyy") : f.dateFormat);
+            le->setAlignment(f.alignment == 1 ? Qt::AlignCenter : f.alignment == 2 ? Qt::AlignRight : Qt::AlignLeft);
+            connect(le, &QLineEdit::returnPressed, this, &DocumentTab::commitFieldEditor);
+            connect(le, &QLineEdit::editingFinished, this, &DocumentTab::commitFieldEditor);
+            le->selectAll();
+            e = le;
+        }
+        QFont yazi = e->font();
+        yazi.setPixelSize(qMax(8, qRound((f.fontSize > 0 ? f.fontSize : qMin(12.0, f.rect.height() * 0.65)) * m_view->zoom())));
+        e->setFont(yazi);
+        e->setStyleSheet(QStringLiteral("background:#fffff0; border:1px solid #3a78d8;"));
+        e->setProperty("sayfa", page);
+        e->setProperty("alan", id);
+        e->setProperty("eski", f.value);
+        e->setGeometry(g.adjusted(0, 0, 0, f.multiline ? 0 : qMax(0, 22 - g.height())));
+        e->show();
+        e->setFocus();
+        m_fieldEditor = e;
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+void DocumentTab::editField(int page, int id)
+{
+    forms::FieldInfo f;
+    try {
+        if (!forms::find(*m_doc, page, id, f))
+            return;
+    } catch (const std::exception &) {
+        return;
+    }
+    using forms::FieldType;
+    const QStringList hizalar = {tr("Sol"), tr("Orta"), tr("Sağ")};
+    std::vector<Field> alanlar = {
+        {Field::Section, QString(), tr("Genel — %1").arg(forms::typeName(f.type))},
+        {Field::Text, QStringLiteral("ad"), tr("Ad"), f.name},
+        {Field::Text, QStringLiteral("ipucu"), tr("Araç ipucu"), f.tooltip},
+        {Field::Check, QStringLiteral("salt"), tr("Salt okunur"), f.readOnly},
+        {Field::Check, QStringLiteral("zorunlu"), tr("Zorunlu"), f.required},
+    };
+    if (f.type == FieldType::Text || f.type == FieldType::Date || f.type == FieldType::ComboBox || f.type == FieldType::ListBox)
+        alanlar.push_back({Field::Text, QStringLiteral("dv"), tr("Varsayılan değer"), f.defaultValue});
+    if (f.type == FieldType::Text) {
+        alanlar.push_back({Field::Check, QStringLiteral("cok"), tr("Çok satırlı"), f.multiline});
+        alanlar.push_back({Field::Check, QStringLiteral("parola"), tr("Parola alanı"), f.password});
+        alanlar.push_back({Field::Integer, QStringLiteral("uz"), tr("En fazla karakter (0 = sınırsız)"), f.maxLength, {}, {}, 0, 10000});
+        alanlar.push_back({Field::Check, QStringLiteral("tarak"), tr("Karakter kutuları (tarak; en fazla karakter gerekir)"), f.comb});
+    }
+    if (f.type == FieldType::Date)
+        alanlar.push_back({Field::Choice, QStringLiteral("tb"), tr("Tarih biçimi"), f.dateFormat,
+                           {QStringLiteral("dd.mm.yyyy"), QStringLiteral("dd/mm/yyyy"), QStringLiteral("yyyy-mm-dd"), QStringLiteral("mm/dd/yyyy")}});
+    if (f.type == FieldType::ComboBox || f.type == FieldType::ListBox) {
+        alanlar.push_back({Field::MultiLine, QStringLiteral("sec"), tr("Seçenekler (satır başına bir)"), f.options.join(QLatin1Char('\n'))});
+        if (f.type == FieldType::ComboBox)
+            alanlar.push_back({Field::Check, QStringLiteral("duz"), tr("Kullanıcı kendi değerini yazabilir"), f.editable});
+        else
+            alanlar.push_back({Field::Check, QStringLiteral("coklu"), tr("Çoklu seçim"), f.multiSelect});
+    }
+    if (f.type == FieldType::PushButton)
+        alanlar.push_back({Field::Text, QStringLiteral("yazi"), tr("Düğme yazısı"), f.caption});
+    alanlar.push_back({Field::Section, QString(), tr("Görünüm")});
+    if (f.type != FieldType::CheckBox && f.type != FieldType::Radio && f.type != FieldType::Signature)
+        alanlar.push_back({Field::Choice, QStringLiteral("hiza"), tr("Hizalama"), hizalar.value(f.alignment), hizalar});
+    alanlar.push_back({Field::Real, QStringLiteral("boyut"), tr("Yazı boyutu (0 = otomatik)"), f.fontSize, {}, {}, 0, 144});
+    alanlar.push_back({Field::Color, QStringLiteral("metin"), tr("Metin rengi"), f.textColor});
+    alanlar.push_back({Field::Color, QStringLiteral("kenar"), tr("Kenarlık rengi"), f.borderColor, {QStringLiteral("yok")}});
+    alanlar.push_back({Field::Color, QStringLiteral("dolgu"), tr("Dolgu rengi"), f.fillColor, {QStringLiteral("yok")}});
+    alanlar.push_back({Field::Real, QStringLiteral("kal"), tr("Kenarlık kalınlığı"), f.borderWidth, {}, {}, 0, 10});
+    QVariantMap v = askForm(this, tr("Alan Özellikleri"), alanlar, QString(), 460, tr("Alanı Sil"));
+    if (v.isEmpty())
+        return;
+    if (v.value(QStringLiteral("__ekstra")).toBool()) {
+        m_view->clearSelection();
+        run([&] { forms::remove(*m_doc, page, id); }, tr("Alan silindi."));
+        return;
+    }
+    f.name = v.value(QStringLiteral("ad"), f.name).toString();
+    f.tooltip = v.value(QStringLiteral("ipucu")).toString();
+    f.readOnly = v.value(QStringLiteral("salt")).toBool();
+    f.required = v.value(QStringLiteral("zorunlu")).toBool();
+    f.defaultValue = v.value(QStringLiteral("dv"), f.defaultValue).toString();
+    f.multiline = v.value(QStringLiteral("cok"), f.multiline).toBool();
+    f.password = v.value(QStringLiteral("parola"), f.password).toBool();
+    f.maxLength = v.value(QStringLiteral("uz"), f.maxLength).toInt();
+    f.comb = v.value(QStringLiteral("tarak"), f.comb).toBool();
+    f.dateFormat = v.value(QStringLiteral("tb"), f.dateFormat).toString();
+    if (v.contains(QStringLiteral("sec"))) {
+        f.options.clear();
+        for (const QString &x : v.value(QStringLiteral("sec")).toString().split(QLatin1Char('\n')))
+            if (!x.trimmed().isEmpty())
+                f.options.append(x.trimmed());
+    }
+    f.editable = v.value(QStringLiteral("duz"), f.editable).toBool();
+    f.multiSelect = v.value(QStringLiteral("coklu"), f.multiSelect).toBool();
+    f.caption = v.value(QStringLiteral("yazi"), f.caption).toString();
+    if (v.contains(QStringLiteral("hiza")))
+        f.alignment = int(hizalar.indexOf(v.value(QStringLiteral("hiza")).toString()));
+    f.fontSize = v.value(QStringLiteral("boyut")).toDouble();
+    f.textColor = v.value(QStringLiteral("metin")).value<QColor>();
+    f.borderColor = v.value(QStringLiteral("kenar")).value<QColor>();
+    f.fillColor = v.value(QStringLiteral("dolgu")).value<QColor>();
+    f.borderWidth = v.value(QStringLiteral("kal")).toDouble();
+    run([&] { forms::setProperties(*m_doc, page, id, f); }, tr("Alan özellikleri güncellendi."));
 }
 
 } // namespace pa::ui

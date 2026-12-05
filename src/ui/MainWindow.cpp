@@ -193,6 +193,8 @@ DocumentTab *MainWindow::addDocumentTab(DocumentTab *t)
     connect(t->view(), &PageView::zoomChanged, this, [this] { updateState(); });
     t->selectedPages = [this] { return selectedPages(); };
     connectCommentTab(t);
+    t->pendingImage = [this] { return m_pendingImage; };
+    t->signRequest = [this, t](int page, QRectF rect, int fieldId) { signDocument(t, page, rect, fieldId); };
     QString varsayilan = m_settings.value(QStringLiteral("varsayilan_duzen")).toString();
     if (varsayilan == QLatin1String("tek"))
         t->view()->setLayout(PageView::Layout::Single);

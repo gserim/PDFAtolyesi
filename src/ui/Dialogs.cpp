@@ -18,11 +18,14 @@
 #include <QStandardPaths>
 #include <QVBoxLayout>
 
+#include "ui/AnnotDialogs.h"
+
 namespace pa::ui {
 
 QVariantMap askForm(QWidget *parent, const QString &title, const std::vector<Field> &fields,
-                    const QString &description, int minWidth)
+                    const QString &description, int minWidth, const QString &extraButton)
 {
+    bool ekstra = false;
     QDialog dlg(parent);
     dlg.setWindowTitle(title);
     auto *v = new QVBoxLayout(&dlg);
@@ -89,6 +92,41 @@ QVariantMap askForm(QWidget *parent, const QString &title, const std::vector<Fie
             form->addRow(QString(), e);
             continue;
         }
+        case Field::Section: {
+            auto *l = new QLabel(QStringLiteral("<b>%1</b>").arg(f.label.toHtmlEscaped()));
+            l->setContentsMargins(0, 6, 0, 0);
+            okuyucular.push_back([] { return QVariant(); });
+            form->addRow(l);
+            continue;
+        }
+        case Field::Color: {
+            auto *e = new ColorButton(f.choices.contains(QStringLiteral("yok")));
+            e->setColor(f.value.value<QColor>());
+            okuyucular.push_back([e] { return QVariant(e->color()); });
+            w = e;
+            break;
+        }
+        case Field::SaveFile:
+        case Field::Folder: {
+            auto *kutu = new QWidget;
+            auto *h = new QHBoxLayout(kutu);
+            h->setContentsMargins(0, 0, 0, 0);
+            auto *e = new QLineEdit(f.value.toString());
+            auto *d = new QPushButton(QObject::tr("Gözat…"));
+            const QString filtre = f.choices.value(0);
+            const bool klasor = f.type == Field::Folder;
+            QObject::connect(d, &QPushButton::clicked, &dlg, [e, filtre, klasor, &dlg] {
+                const QString y = klasor ? QFileDialog::getExistingDirectory(&dlg, QString(), e->text())
+                                         : QFileDialog::getSaveFileName(&dlg, QString(), e->text(), filtre);
+                if (!y.isEmpty())
+                    e->setText(QDir::toNativeSeparators(y));
+            });
+            h->addWidget(e, 1);
+            h->addWidget(d);
+            okuyucular.push_back([e] { return QVariant(QDir::fromNativeSeparators(e->text().trimmed())); });
+            w = kutu;
+            break;
+        }
         case Field::File: {
             auto *kutu = new QWidget;
             auto *h = new QHBoxLayout(kutu);
@@ -115,6 +153,13 @@ QVariantMap askForm(QWidget *parent, const QString &title, const std::vector<Fie
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     bb->button(QDialogButtonBox::Ok)->setText(QObject::tr("Tamam"));
     bb->button(QDialogButtonBox::Cancel)->setText(QObject::tr("İptal"));
+    if (!extraButton.isEmpty()) {
+        QPushButton *e = bb->addButton(extraButton, QDialogButtonBox::ResetRole);
+        QObject::connect(e, &QPushButton::clicked, &dlg, [&] {
+            ekstra = true;
+            dlg.accept();
+        });
+    }
     QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     v->addWidget(bb);
@@ -123,7 +168,10 @@ QVariantMap askForm(QWidget *parent, const QString &title, const std::vector<Fie
         return {};
     QVariantMap sonuc;
     for (size_t i = 0; i < fields.size(); ++i)
-        sonuc.insert(fields[i].key, okuyucular[i]());
+        if (!fields[i].key.isEmpty())
+            sonuc.insert(fields[i].key, okuyucular[i]());
+    if (ekstra)
+        sonuc.insert(QStringLiteral("__ekstra"), true);
     return sonuc;
 }
 

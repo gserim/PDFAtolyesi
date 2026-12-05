@@ -25,6 +25,10 @@
 #include "ui/Dialogs.h"
 #include "ui/DocumentTab.h"
 #include "ui/Icons.h"
+#include "core/Forms.h"
+#include "core/Editing.h"
+#include "core/PageMarks.h"
+#include <QTimer>
 #include "ui/MainWindow.h"
 #include "ui/Panels.h"
 #include "ui/QuickBar.h"
@@ -90,6 +94,7 @@ QAction *MainWindow::toolAction(const QString &id, const QString &text, const QS
         m_annotTool = 0;
         if (DocumentTab *t = tab()) {
             t->setAnnotTool(AnnotTool::None);
+            t->setEditTool(EditTool::None);
             t->view()->setTool(tool);
             t->setMode(id == QLatin1String("yer_imi_sec") ? DocumentTab::Mode::BookmarkFromText : DocumentTab::Mode::Normal);
         }
@@ -296,44 +301,8 @@ void MainWindow::buildActions()
     // ---- yorumlar (Aşama 2) ----
     buildCommentActions();
 
-    // ---- sonraki aşamalara planlanan komutlar ----
-    const QList<std::tuple<const char *, const char *, const char *, int>> planlanan = {
-        // Aşama 3: düzenleme, form, güvenlik
-        {"metin_duzenle", "Metin Düzenle", "edit", 3}, {"paragraf_duzenle", "Paragraf Düzenle", "paragraph", 3},
-        {"nesne_duzenle", "Nesneleri Düzenle", "object-ungroup", 3}, {"ekle_menu", "Ekle", "plus-square", 3},
-        {"resim", "Resim Ekle", "image", 3}, {"bul_degistir", "Bul ve Değiştir", "exchange-alt", 3},
-        {"alan_secimi", "Alan Seçimi", "mouse-pointer", 3}, {"alan_metin", "Metin", "i-cursor", 3},
-        {"alan_dugme", "Düğme", "toggle-on", 3}, {"alan_onay", "Onay Kutusu", "check-square", 3},
-        {"alan_secenek", "Radyo", "dot-circle", 3}, {"alan_liste", "Liste", "list", 3}, {"alan_acilir", "Açılır Liste", "caret-square-down", 3},
-        {"alan_imza", "İmza", "pen-nib", 3}, {"alan_tarih", "Tarih", "calendar-alt", 3},
-        {"alan_vurgu_goster", "Form Alanlarını Vurgula", "border-style", 3}, {"alan_listesi", "Alan Listesi", "list-alt", 3},
-        {"form_ice", "Veri İçe Aktar", "file-import", 3}, {"form_disa", "Veri Dışa Aktar", "file-export", 3},
-        {"form_sifirla", "Formu Sıfırla", "eraser", 3}, {"form_doldur", "Formları Doldur", "keyboard", 3},
-        {"form_duz", "Formu Düzleştir", "layer-group", 3}, {"dijital_imza", "Belgeyi İmzala", "signature", 3},
-        {"sertifika", "Sertifika Oluştur", "id-card", 3}, {"dogrula", "Tüm İmzaları Doğrula", "check-double", 3},
-        {"imza_temizle", "Tüm İmzaları Temizle", "minus-circle", 3}, {"karart", "Düzenleme İçin İşaretle", "square-full", 3},
-        {"karart_ara", "Bul ve Karart", "search", 3}, {"karart_uygula", "Tümünü Uygula", "check", 3},
-        {"karart_iptal", "Tümünü İptal Et", "times", 3}, {"meta_temizle", "Belgeyi Temizle", "broom", 3},
-        {"filigran", "Filigranlar", "stamp", 3}, {"arkaplan", "Arkaplan", "fill-drip", 3},
-        {"ust_alt", "Üstbilgi ve Altbilgi", "heading", 3}, {"bates", "Bates Numaralandırma", "barcode", 3},
-        {"sayfa_no", "Sayfa Numarası", "list-ol", 3}, {"kirp", "Kırp", "crop-alt", 3},
-        {"boyutlandir", "Yeniden Boyutlandır", "expand", 3}, {"kenar_ekle", "Kenar Boşlukları", "border-all", 3},
-        {"sayfa_degistir", "Sayfaları Değiştir", "retweet", 3}, {"yinelenen_bul", "Yinelenenleri Bul", "search-plus", 3},
-        {"icindekiler", "İçindekiler Tablosu Oluştur", "list", 3}, {"yer_imi_oto", "Başlıklardan", "magic", 3},
-        // Aşama 4: dönüştürme ve araçlar
-        {"ocr", "OCR Sayfa(lar)", "font", 4}, {"aktar_word", "Word'e", "file-word", 4}, {"aktar_excel", "Excel'e", "file-excel", 4},
-        {"aktar_ppt", "PowerPoint'e", "file-powerpoint", 4}, {"aktar_resim", "Resim(ler)e Aktar", "file-image", 4},
-        {"aktar_metin", "Metin", "align-left", 4}, {"aktar_html", "HTML", "code", 4}, {"aktar_md", "Markdown", "brands:markdown", 4},
-        {"aktar_pdfa", "PDF/A", "archive", 4}, {"aktar_resimler", "Resimleri Çıkar", "photo-video", 4},
-        {"rasterlestir", "Sayfaları Rasterleştir", "th", 4}, {"resim_sikistir", "Resimleri Yeniden Sıkıştır", "compress", 4},
-        {"gri", "Gri Tonlamaya Dönüştür", "tint-slash", 4}, {"onar", "Onar", "tools", 4}, {"bol", "Böl", "cut", 4},
-        {"karsilastir", "Belgeleri Karşılaştır", "columns", 4}, {"erisim_denetim", "Erişilebilirlik Denetimi", "check-circle", 4},
-        {"erisim_rapor", "Erişilebilirlik Raporu", "universal-access", 4}, {"sesli", "Okumaya Başla", "volume-up", 4},
-        {"sesli_dur", "Durdur", "stop", 4}, {"sesli_duraklat", "Duraklat / Devam", "pause", 4}, {"merkez", "Araçlar Merkezi", "th-large", 4},
-        {"kilavuz", "Kılavuz", "question-circle", 4},
-    };
-    for (const auto &[id, ad, ik, asama] : planlanan)
-        plan(QString::fromLatin1(id), tr(ad), QString::fromLatin1(ik), asama);
+    // ---- düzenleme, formlar, güvenlik, dönüştürme (Aşama 3-4) ----
+    buildToolActions();
 }
 
 void MainWindow::addToolsGroup(RibbonPage *p)
@@ -861,6 +830,64 @@ int MainWindow::runSelfTest(const QString &outDir, const QString &fixtureDir)
         bekle(500);
         grab().save(QDir(outDir).filePath(QStringLiteral("05_yorumlar.png")));
         m_dockComments->hide();
+        m_ribbon->setCurrentIndex(0);
+    }
+
+    // ===================== düzenleme, formlar, güvenlik, araçlar (Aşama 3-4) =====================
+    {
+        PageView *v = t->view();
+        auto arac = [this](const char *id) { a(QString::fromLatin1(id))->trigger(); };
+        int planli = 0;
+        for (QAction *x : std::as_const(m_actions))
+            if (x->toolTip().contains(QStringLiteral("taşınacak")))
+                ++planli;
+        kontrol(planli == 0, "planlanan (devre dışı) komut kalmadı");
+        const int alan0 = forms::count(t->doc());
+        arac("alan_metin");
+        emit v->rectSelected(Tool::Rect, 0, QRectF(300, 600, 180, 22));
+        arac("alan_onay");
+        emit v->rectSelected(Tool::Rect, 0, QRectF(300, 640, 16, 16));
+        arac("alan_tarih");
+        emit v->rectSelected(Tool::Rect, 0, QRectF(300, 670, 150, 22));
+        kontrol(forms::count(t->doc()) == alan0 + 3, "form alanı araçları");
+        arac("alan_vurgu_goster");
+        arac("karart");
+        emit v->rectSelected(Tool::Rect, 0, QRectF(60, 60, 120, 30));
+        kontrol(edit::pendingRedactions(t->doc()) == 1, "karartma işareti");
+        a(QStringLiteral("karart_iptal"))->trigger();
+        kontrol(edit::pendingRedactions(t->doc()) == 0, "karartma iptali");
+        t->run([&] {
+            marks::TextWatermark w;
+            w.text = QStringLiteral("TASLAK");
+            marks::addTextWatermark(t->doc(), {0}, w);
+        });
+        kontrol(marks::countMarks(t->doc(), marks::Kind::Watermark) == 1, "filigran");
+        arac("alan_secimi");
+        t->goTo(0);
+        m_ribbon->setCurrentIndex(m_ribbon->count() > 4 ? 4 : 0);
+        bekle(500);
+        grab().save(QDir(outDir).filePath(QStringLiteral("06_formlar.png")));
+        // modal pencerelerin ekran görüntüsü: açıldıktan sonra yakala ve kapat
+        auto modalYakala = [&](const QString &ad) {
+            QTimer::singleShot(600, this, [ad, outDir] {
+                if (QWidget *w = QApplication::activeModalWidget()) {
+                    w->grab().save(QDir(outDir).filePath(ad));
+                    if (auto *d = qobject_cast<QDialog *>(w))
+                        d->reject();
+                }
+            });
+        };
+        modalYakala(QStringLiteral("07_araclar_merkezi.png"));
+        showToolsCenter();
+        modalYakala(QStringLiteral("08_kilavuz.png"));
+        showGuide();
+        kontrol(QFileInfo::exists(QDir(outDir).filePath(QStringLiteral("07_araclar_merkezi.png"))), "Araçlar Merkezi");
+        arac("el");
+        for (int i = 0; i < m_ribbon->count(); ++i) {
+            m_ribbon->setCurrentIndex(i);
+            bekle(80);
+            m_ribbon->grab().save(QDir(outDir).filePath(QStringLiteral("serit_son_%1.png").arg(i, 2, 10, QLatin1Char('0'))));
+        }
         m_ribbon->setCurrentIndex(0);
     }
 

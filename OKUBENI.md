@@ -10,11 +10,17 @@ kullanır ve tek klasörlük bir Windows programı olarak dağıtılır.
 |---|---|---|
 | 1 | Görüntüleyici (kesintisiz / tek / iki sayfa), sekmeler, 12 sekmeli şerit menü, Dosya ekranı, Hızlı Başlatma, sayfa küçük resimleri, yer imleri paneli, arama, bağlantılar, anlık görüntü, sayfa işlemleri, yer imi araçları, parola, yazdırma, koyu tema, geri al / yinele | **Tamam** |
 | 2 | Yorum ve çizim araçları (vurgu, altı/üstü çizili, dalgalı, metni değiştir, not, daktilo, metin kutusu, çağrı, çizgi, ok, dikdörtgen, elips, çokgen, bulut, kalem, silgi), damgalar (Türkçe hazır + özel + resimden), imza görseli (çiz / yaz / resimden), mesafe-çevre-alan ölçümü ve ölçek, bağlantı ekleme/silme, URL'leri bağlantıya çevirme, dosya eki, seç-taşı-boyutlandır, biçim grubu, yorumlar paneli, yorum özeti PDF'i, XFDF içe/dışa aktarma, düzleştirme | **Tamam** |
-| 3 | Metin ve resim düzenleme, özellikler paneli, formlar (alan özellikleriyle), karartma, filigran / üst-alt bilgi, dijital imza (USB tokenlı e-imza ve zaman damgası dahil) | Sırada |
-| 4 | OCR, Word / Excel / PowerPoint dönüşümleri, Araçlar Merkezi, karşılaştırma, erişilebilirlik, sesli okuma | Planlandı |
+| 3 | Metin / paragraf düzenleme, bul-değiştir, nesne silme, kalıcı resim ve metin ekleme, formlar (9 alan türü, alan özellikleri, doldurma, JSON/XFDF/CSV veri, sıfırlama, düzleştirme), karartma (alan, metin, hazır kalıplar: TC kimlik, IBAN, e-posta, telefon…), belge temizleme, filigran, arka plan, üst/alt bilgi, Bates, sayfa numarası, kırpma (otomatik dahil), yeniden boyutlandırma, kenar boşluğu, sayfa değiştirme, yinelenen sayfalar, içindekiler, başlıklardan yer imi, dijital imza (Windows sertifika deposu / USB token e-imza, PFX, zaman damgası, doğrulama, temizleme, sertifika oluşturma) | **Tamam** |
+| 4 | OCR (Türkçe + İngilizce, görünmez metin katmanı), Word (DOCX/ODT) / Excel / PowerPoint / resim / metin / HTML / Markdown / PDF/A dönüşümleri, resim çıkarma, rasterleştirme, resim sıkıştırma, gri tonlama, onarma, bölme, belge karşılaştırma, erişilebilirlik denetimi ve raporu, sesli okuma, Araçlar Merkezi, kılavuz (F1) | **Tamam** |
 
-Henüz taşınmamış komutlar şerit menüde **soluk** görünür; üzerine gelince hangi aşamada
-geleceği yazar. Bu özellikler için şimdilik Python sürümü kullanılabilir.
+### Bilinen sınırlamalar
+- Metin düzenleme gömülü yazı tipini koruyamaz; değiştirilen metin standart yazı tipiyle yazılır.
+- Word/Excel dönüşümü sayfa düzenini tahmin eder; karmaşık tablolarda elle düzeltme gerekebilir.
+- PDF/A çıktısı temel gereksinimleri (XMP, OutputIntent, gömülü yazı tipleri) karşılar; resmi
+  uygunluk için veraPDF gibi bir doğrulayıcıyla kontrol edin.
+- E-imza: imza, token sürücüsünün Windows'a tanıttığı sertifikayla atılır (PIN'i sürücü sorar).
+  Doğrulamada "güvenilir değil" görünürse sağlayıcının kök sertifikasını Windows'a yükleyin.
+- OCR dil dosyaları `tessdata` klasöründe gelir (derleme betiği indirir).
 
 ## Mimari
 

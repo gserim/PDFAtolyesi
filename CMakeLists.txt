@@ -26,7 +26,29 @@ add_library(pdfcore STATIC
     src/core/PageOps.cpp
     src/core/Outline.cpp
     src/core/Annotations.cpp
+    src/core/PageMarks.cpp
+    src/core/Editing.cpp
+    src/core/Forms.cpp
+    src/core/Signatures.cpp
+    src/core/Convert.cpp
 )
+# MuPDF Tesseract ile derlendiyse OCR açılır (Windows çözümü varsayılan olarak içerir)
+if(WIN32)
+    option(PA_OCR "MuPDF Tesseract OCR ile derlendi" ON)
+else()
+    option(PA_OCR "MuPDF Tesseract OCR ile derlendi" OFF)
+endif()
+if(PA_OCR)
+    target_compile_definitions(pdfcore PRIVATE PA_HAVE_OCR)
+endif()
+if(WIN32)
+    target_sources(pdfcore PRIVATE src/core/SignWindows.cpp)
+    target_link_libraries(pdfcore PUBLIC ncrypt crypt32)
+else()
+    find_package(OpenSSL REQUIRED)
+    target_sources(pdfcore PRIVATE src/core/SignOpenSSL.cpp)
+    target_link_libraries(pdfcore PUBLIC OpenSSL::Crypto)
+endif()
 target_include_directories(pdfcore PUBLIC src)
 target_link_libraries(pdfcore PUBLIC Qt6::Core Qt6::Gui MuPDF::MuPDF)
 
@@ -47,6 +69,8 @@ set(UI_SOURCES
     src/ui/MainWindow.cpp
     src/ui/MainWindowActions.cpp
     src/ui/MainWindowComments.cpp
+    src/ui/MainWindowTools.cpp
+    src/ui/Speech.cpp
     resources/resources.qrc
 )
 if(WIN32)
@@ -56,6 +80,9 @@ endif()
 add_executable(PDFAtolyesi WIN32 ${UI_SOURCES})
 target_link_libraries(PDFAtolyesi PRIVATE pdfcore Qt6::Widgets Qt6::PrintSupport Qt6::Concurrent)
 target_compile_definitions(PDFAtolyesi PRIVATE PROJECT_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+    target_link_libraries(PDFAtolyesi PRIVATE sapi ole32)
+endif()
 
 # ---------------- testler ----------------
 option(PDFATOLYESI_TESTS "Çekirdek testlerini derle" ON)

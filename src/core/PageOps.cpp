@@ -1,5 +1,6 @@
 #include "core/PageOps.h"
 
+#include <QDir>
 #include <QRegularExpression>
 #include <algorithm>
 #include <memory>
@@ -196,6 +197,57 @@ void extract(const Document &doc, const QList<int> &pages, const QString &outPat
     SaveOptions o;
     o.encrypt = SaveOptions::Encrypt::None;
     yeni.save(outPath, o);
+}
+
+void replace(Document &doc, const QList<int> &pages, const QString &path, int srcStart, const QString &password)
+{
+    if (pages.isEmpty())
+        return;
+    Document kaynak;
+    kaynak.setJournalEnabled(false);
+    kaynak.open(path);
+    if (kaynak.needsPassword() && !kaynak.authenticate(password))
+        throw MuError("Kaynak dosya parolalı; önce kilidini açın.");
+    std::vector<int> sirali(pages.begin(), pages.end());
+    std::sort(sirali.begin(), sirali.end());
+    if (srcStart < 0 || srcStart + int(sirali.size()) > kaynak.pageCount())
+        throw MuError("Kaynak dosyada yeterli sayfa yok.");
+    doc.edit("Sayfaları değiştir", [&] {
+        fz_context *c = doc.context();
+        for (size_t i = 0; i < sirali.size(); ++i) {
+            const int hedef = sirali[i];
+            aktar(doc, kaynak, {srcStart + int(i)}, hedef + 1);
+            muCall(c, [&] { pdf_delete_page(c, doc.pdf(), hedef); });
+        }
+    });
+}
+
+QStringList split(const Document &doc, int everyN, const QString &ranges, const QString &outDir, const QString &baseName)
+{
+    const int n = doc.pageCount();
+    QList<QList<int>> parcalar;
+    if (everyN > 0) {
+        for (int i = 0; i < n; i += everyN) {
+            QList<int> p;
+            for (int k = i; k < qMin(n, i + everyN); ++k)
+                p.append(k);
+            parcalar.append(p);
+        }
+    } else {
+        for (const QString &r : ranges.split(QLatin1Char(';'), Qt::SkipEmptyParts))
+            parcalar.append(parseRanges(r, n));
+    }
+    if (parcalar.isEmpty())
+        throw MuError("Bölünecek parça tanımlanmadı.");
+    QStringList dosyalar;
+    const int basamak = int(QString::number(parcalar.size()).size());
+    for (int i = 0; i < parcalar.size(); ++i) {
+        const QString yol = QDir(outDir).filePath(
+            QStringLiteral("%1_%2.pdf").arg(baseName).arg(i + 1, qMax(2, basamak), 10, QLatin1Char('0')));
+        extract(doc, parcalar[i], yol);
+        dosyalar.append(yol);
+    }
+    return dosyalar;
 }
 
 } // namespace pa::pages

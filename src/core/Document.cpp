@@ -26,6 +26,17 @@ void Document::close()
     m_stextPage = -1;
 }
 
+// Journal (geri al/yinele) nesneleri geri sardığında MuPDF'in yazı tipi/renk uzayı önbelleği
+// artık var olmayan nesneleri gösterebilir; önbelleği boşalt.
+static void kaynakOnbelleginiSifirla(pdf_document *p)
+{
+    if (!p)
+        return;
+    pdf_drop_resource_tables(ctx(), p);
+    p->resources.fonts = nullptr;
+    p->resources.colorspaces = nullptr;
+}
+
 void Document::bump()
 {
     ++m_revision;
@@ -397,6 +408,7 @@ void Document::edit(const char *name, const std::function<void()> &fn)
             muCall(c, [&] { pdf_abandon_operation(c, m_pdf); });
         } catch (...) {
         }
+        kaynakOnbelleginiSifirla(m_pdf);
         bump();
         throw;
     }
@@ -487,6 +499,7 @@ void Document::undo()
         if (!kayit)
             break;
     }
+    kaynakOnbelleginiSifirla(m_pdf);
     m_modified = true;
     bump();
 }
@@ -502,6 +515,7 @@ void Document::redo()
         if (!kayit)
             break;
     }
+    kaynakOnbelleginiSifirla(m_pdf);
     m_modified = true;
     bump();
 }

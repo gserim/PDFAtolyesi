@@ -13,7 +13,7 @@ class QFormLayout;
 namespace pa::ui {
 
 struct Field {
-    enum Type { Text, MultiLine, Password, Integer, Real, Choice, Check, File } type = Text;
+    enum Type { Text, MultiLine, Password, Integer, Real, Choice, Check, File, SaveFile, Folder, Color, Section } type = Text;
     QString key;
     QString label;
     QVariant value;          // varsayılan değer
@@ -23,8 +23,9 @@ struct Field {
 };
 
 // Alanlardan form oluşturur; Tamam'a basılırsa değerleri döndürür (iptalde boş).
+// extraButton verilirse ek düğme gösterilir; basılırsa sonuçta "__ekstra" = true döner.
 QVariantMap askForm(QWidget *parent, const QString &title, const std::vector<Field> &fields,
-                    const QString &description = {}, int minWidth = 420);
+                    const QString &description = {}, int minWidth = 420, const QString &extraButton = {});
 
 QString askPassword(QWidget *parent, const QString &fileName, bool *ok);
 bool confirm(QWidget *parent, const QString &text);

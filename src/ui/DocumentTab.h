@@ -1,6 +1,8 @@
 #pragma once
 // Bir belge sekmesi: belge + görüntüleyici + arama + gezinme geçmişi.
 
+#include <QHash>
+#include <QPointer>
 #include <QWidget>
 #include <functional>
 #include <memory>
@@ -20,6 +22,14 @@ enum class AnnotTool {
     Stamp, Signature, Pen, Eraser,
     Distance, Perimeter, Area,
     Link
+};
+
+// Düzenleme ve form araçları (yorum araçlarından ayrı)
+enum class EditTool {
+    None,
+    TextEdit, ParagraphEdit, ObjectDelete, InsertImage, InsertText, Redact,
+    FieldText, FieldButton, FieldCheck, FieldRadio, FieldList, FieldCombo, FieldSignature, FieldDate,
+    FieldSelect, SignArea
 };
 
 class DocumentTab : public QWidget {
@@ -66,6 +76,18 @@ public:
     std::function<QImage(QString *name)> currentStamp;      // seçili damga resmi ve adı
     std::function<QImage()> currentSignature;                // boşsa iptal
 
+    // ---- düzenleme ve form araçları ----
+    void setEditTool(EditTool t);
+    EditTool editTool() const { return m_editTool; }
+    bool selectionIsField() const { return m_editTool == EditTool::FieldSelect; }
+    std::function<QImage()> pendingImage;                    // Resim Ekle için seçilen resim
+    // İmza: alan (fieldId > 0) ya da çizilen alan için imzalama isteği
+    std::function<void(int page, QRectF rect, int fieldId)> signRequest;
+    void setShowFields(bool on);
+    bool showFields() const { return m_showFields; }
+    void editField(int page, int id);                        // alan özellikleri diyaloğu
+    void commitFieldEditor();
+
     // seçili yorum
     int selectedAnnotPage() const { return m_view->selectedPage(); }
     int selectedAnnot() const { return m_view->selectedId(); }
@@ -98,6 +120,9 @@ private:
     QRectF fitOnPage(int page, QRectF r) const;
     void placeImage(int page, QRectF area, bool clicked);
     void typeText(int page, QRectF box, bool border, bool clicked);
+    bool handleEditRect(int page, QRectF rect, bool clicked);
+    bool fillField(int page, QPointF pos);
+    void editTextAt(int page, QPointF pos, bool paragraph);
 
     std::unique_ptr<Document> m_doc;
     PageView *m_view;
@@ -109,6 +134,12 @@ private:
     Mode m_mode = Mode::Normal;
     AnnotTool m_annotTool = AnnotTool::None;
     int m_lastPage2 = -1, m_lastId = 0;
+    EditTool m_editTool = EditTool::None;
+    bool m_showFields = false;
+    QHash<int, QList<QRectF>> m_fieldRects;
+    quint64 m_fieldRev = 0;
+    QPointer<QWidget> m_fieldEditor;
+    QString m_lastRadioGroup;
 };
 
 } // namespace pa::ui
