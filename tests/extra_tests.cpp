@@ -22,7 +22,9 @@
 #include "core/ScanClean.h"
 #include <QPainter>
 #include <QProcess>
+#include <QRegularExpression>
 #include "core/Signatures.h"
+#include "core/Tagging.h"
 #include <QTransform>
 #include "core/Spell.h"
 #include "core/VisualCompare.h"
@@ -764,6 +766,136 @@ int main(int argc, char **argv)
             const QString px2 = tmp.filePath(QStringLiteral("mizanpaj_resim.pptx"));
             convert::exportPowerPoint(md, px2, 100, {}, false);
             KONTROL(!zipOku(px2, QStringLiteral("ppt/slides/slide1.xml")).contains("txBox"));
+        }
+
+        // ---- B5: erişilebilirlik (etiketli PDF) ----
+        {
+            const QString kaynak = fix + QStringLiteral("/mizanpaj.pdf");
+            const QString etYol = tmp.filePath(QStringLiteral("b5.pdf"));
+            auto fark = [](const QImage &a, const QImage &b) {
+                if (a.size() != b.size())
+                    return 1.0;
+                qint64 n = 0;
+                for (int y = 0; y < a.height(); ++y)
+                    for (int x = 0; x < a.width(); ++x)
+                        if (qAbs(qGray(a.pixel(x, y)) - qGray(b.pixel(x, y))) > 24)
+                            ++n;
+                return double(n) / double(qMax(1, a.width() * a.height()));
+            };
+            QVector<QImage> once;
+            QVector<QString> metinOnce;
+            tagging::Report rap;
+            {
+                Document d;
+                d.open(kaynak);
+                // fixture LibreOffice'ten etiketli gelir: önce mevcut etiketleri kaldır (yeniden etiketleme yolu)
+                const bool ilkEtiketli = tagging::isTagged(d);
+                for (int i = 0; i < d.pageCount(); ++i) {
+                    once.append(d.render(i, 1.0));
+                    metinOnce.append(d.pageText(i));
+                }
+                if (ilkEtiketli) {
+                    tagging::removeTags(d);
+                    KONTROL(!tagging::isTagged(d));
+                    for (int i = 0; i < d.pageCount(); ++i)
+                        KONTROL(fark(once[i], d.render(i, 1.0)) < 0.002);
+                }
+                annots::addLink(d, 0, QRectF(60, 60, 120, 20), QStringLiteral("https://example.org/"));
+                tagging::Options o;
+                o.title = QStringLiteral("Mizanpaj Örneği");
+                o.placeholderAlt = QStringLiteral("Örnek resim");
+                rap = tagging::autoTag(d, o);
+                d.save(etYol);
+            }
+            KONTROL(rap.headings >= 1 && rap.tables == 1 && rap.figures >= 1 && rap.lists >= 1 && rap.links == 1);
+            KONTROL(rap.markedSequences > 5 && rap.artifacts >= 1);
+            {
+                Document d;
+                d.open(etYol);
+                KONTROL(tagging::isTagged(d));
+                const tagging::Summary sm = tagging::summary(d);
+                KONTROL(sm.headings == rap.headings && sm.tables == 1 && sm.tablesWithHeader == 1);
+                KONTROL(sm.figures == rap.figures && sm.figuresWithAlt == sm.figures);
+                KONTROL(sm.links == 1 && sm.lists == rap.lists && sm.mcids > 5 && sm.headingSkips == 0);
+                for (int i = 0; i < d.pageCount(); ++i) {
+                    KONTROL(fark(once[i], d.render(i, 1.0)) < 0.002);
+                    KONTROL(d.pageText(i) == metinOnce[i]);
+                }
+                const QList<tagging::FigureInfo> fl = tagging::figures(d);
+                KONTROL(fl.size() == sm.figures && !fl.isEmpty() && fl[0].alt == QStringLiteral("Örnek resim"));
+                if (!fl.isEmpty()) {
+                    tagging::setFigureAlt(d, fl[0].objNum, QStringLiteral("Mavi kare logosu"));
+                    KONTROL(tagging::figures(d)[0].alt == QStringLiteral("Mavi kare logosu"));
+                    tagging::setFigureAlt(d, fl[0].objNum, QString());
+                    KONTROL(tagging::summary(d).figuresWithAlt == sm.figures - 1);
+                }
+                bool yinelemeHata = false;
+                try { tagging::autoTag(d, {}); } catch (const std::exception &) { yinelemeHata = true; }
+                KONTROL(yinelemeHata);
+                tagging::Options yo;
+                yo.replace = true;
+                tagging::autoTag(d, yo);
+                KONTROL(tagging::summary(d).headings == sm.headings && tagging::summary(d).tables == 1);
+                d.undo();
+                d.undo();
+                KONTROL(tagging::isTagged(d));
+            }
+            // bağımsız doğrulama: yapı ağacı ile içerik akışındaki MCID'ler
+            const QString py = yaz(tmp.filePath(QStringLiteral("b5kontrol.py")), QByteArray(R"PY(
+import sys, re, pikepdf
+pdf = pikepdf.open(sys.argv[1])
+root = pdf.Root
+assert root.MarkInfo.Marked == True
+assert '/StructTreeRoot' in root and '/Lang' in root
+pt = root.StructTreeRoot.ParentTree.Nums
+tablo = {}
+for i in range(0, len(pt), 2):
+    tablo[int(pt[i])] = pt[i+1]
+toplamMcid = 0
+for idx, page in enumerate(pdf.pages):
+    veri = b''
+    c = page.obj.get('/Contents')
+    streams = list(c) if isinstance(c, pikepdf.Array) else [c]
+    for s in streams:
+        veri += s.read_bytes() + b'\n'
+    bdc = len(re.findall(rb'\bBDC\b', veri)) + len(re.findall(rb'\bBMC\b', veri))
+    emc = len(re.findall(rb'\bEMC\b', veri))
+    assert bdc == emc, (idx, bdc, emc)
+    ids = sorted(int(x) for x in re.findall(rb'/MCID\s+(\d+)', veri))
+    assert ids == list(range(len(ids))), (idx, ids)
+    if ids:
+        assert '/StructParents' in page.obj
+        dizi = tablo[int(page.obj.StructParents)]
+        assert len(dizi) == len(ids), (idx, len(dizi), len(ids))
+    toplamMcid += len(ids)
+print('OK', toplamMcid)
+)PY"));
+            QProcess pr;
+            pr.start(QStringLiteral("python3"), {QStringLiteral("-I"), py, etYol});
+            pr.waitForFinished(60000);
+            const QString cikti = QString::fromLocal8Bit(pr.readAllStandardOutput());
+            if (!cikti.startsWith(QStringLiteral("OK")))
+                std::fprintf(stderr, "B5 python: %s %s\n", qPrintable(cikti), pr.readAllStandardError().constData());
+            KONTROL(cikti.startsWith(QStringLiteral("OK")));
+            QProcess qp;
+            qp.start(QStringLiteral("qpdf"), {QStringLiteral("--check"), etYol});
+            qp.waitForFinished(60000);
+            KONTROL(qp.exitCode() == 0);
+            QProcess pi;
+            pi.start(QStringLiteral("pdfinfo"), {etYol});
+            pi.waitForFinished(60000);
+            KONTROL(QString::fromLocal8Bit(pi.readAllStandardOutput()).contains(QRegularExpression(QStringLiteral("Tagged:\\s+yes"))));
+            // etiketleri kaldır: görünüm değişmez, işaretler gider
+            {
+                Document d;
+                d.open(etYol);
+                tagging::removeTags(d);
+                KONTROL(!tagging::isTagged(d));
+                const QByteArray ic = objects::pageContent(d, 0);
+                KONTROL(!ic.contains("BDC") && !ic.contains("MCID"));
+                for (int i = 0; i < d.pageCount(); ++i)
+                    KONTROL(fark(once[i], d.render(i, 1.0)) < 0.002);
+            }
         }
 
         // ---- B4: imzalar (DocMDP, LTV, belge zaman damgası, rapor) ----

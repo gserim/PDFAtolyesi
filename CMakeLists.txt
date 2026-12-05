@@ -31,6 +31,7 @@ add_library(pdfcore STATIC
     src/core/Forms.cpp
     src/core/Signatures.cpp
     src/core/SignLtv.cpp
+    src/core/Tagging.cpp
     src/core/Convert.cpp
     src/core/Layout.cpp
     src/core/VisualCompare.cpp

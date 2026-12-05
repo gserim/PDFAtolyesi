@@ -1,4 +1,5 @@
 #include "core/Convert.h"
+#include "core/Tagging.h"
 
 #include <QBuffer>
 #include <QDateTime>
@@ -1270,6 +1271,22 @@ QList<Check> accessibilityCheck(const Document &doc)
     if (etiketli)
         l.append({figur == figurAlt ? Check::Pass : Check::Fail, QStringLiteral("Şekillerin alternatif metni"),
                   figur == 0 ? QStringLiteral("Yapı ağacında şekil yok.") : QStringLiteral("%1 şekilden %2 tanesinde alternatif metin var.").arg(figur).arg(figurAlt)});
+    if (etiketli) {
+        const tagging::Summary ys = tagging::summary(doc);
+        l.append({ys.mcids > 0 ? Check::Pass : Check::Fail, QStringLiteral("Etiketli içerik"),
+                  ys.mcids > 0 ? QStringLiteral("Yapı ağacı %1 işaretli içerik parçasına bağlı.").arg(ys.mcids)
+                               : QStringLiteral("Yapı ağacı sayfa içeriğine bağlı değil (boş etiketler). Erişilebilirlik > Erişilebilir PDF Yap ile yeniden etiketleyin.")});
+        if (ys.headings == 0 && sayfaSayisi > 2)
+            l.append({Check::Warning, QStringLiteral("Başlık yapısı"), QStringLiteral("Yapıda başlık (H1–H6) yok; ekran okuyucuyla gezinme zorlaşır.")});
+        else if (ys.headings > 0)
+            l.append({ys.headingSkips == 0 && ys.firstHeadingLevel == 1 ? Check::Pass : Check::Warning, QStringLiteral("Başlık yapısı"),
+                      ys.headingSkips == 0 && ys.firstHeadingLevel == 1
+                          ? QStringLiteral("%1 başlık, düzey atlaması yok.").arg(ys.headings)
+                          : QStringLiteral("%1 başlık; %2 düzey atlaması var%3.").arg(ys.headings).arg(ys.headingSkips).arg(ys.firstHeadingLevel != 1 ? QStringLiteral(", ilk başlık H1 değil") : QString())});
+        if (ys.tables > 0)
+            l.append({ys.tablesWithHeader == ys.tables ? Check::Pass : Check::Fail, QStringLiteral("Tablo başlık hücreleri"),
+                      QStringLiteral("%1 tablodan %2 tanesinde başlık hücresi (TH) var.").arg(ys.tables).arg(ys.tablesWithHeader)});
+    }
     if (alan)
         l.append({alan == alanIpucu ? Check::Pass : Check::Warning, QStringLiteral("Form alanı açıklamaları"),
                   QStringLiteral("%1 alandan %2 tanesinde araç ipucu (TU) var.").arg(alan).arg(alanIpucu)});

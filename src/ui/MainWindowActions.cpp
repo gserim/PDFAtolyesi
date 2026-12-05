@@ -19,6 +19,8 @@
 #include <QSpinBox>
 #include <QToolButton>
 
+#include "core/Tagging.h"
+#include "core/Convert.h"
 #include "core/Annotations.h"
 #include "core/PageOps.h"
 #include "ui/AnnotDialogs.h"
@@ -621,6 +623,10 @@ void MainWindow::buildRibbon()
     // ===================== Erişilebilirlik =====================
     p = s->addPage(tr("Erişilebilirlik"));
     addToolsGroup(p);
+    g = p->addGroup(tr("Erişilebilir PDF"));
+    g->addLarge(A("etiketle"));
+    g->addLarge(A("sekil_alt"));
+    g->addSmall(A("etiket_kaldir"));
     g = p->addGroup(tr("Erişilebilirlik Denetimi"));
     g->addLarge(A("erisim_denetim"));
     g->addLarge(A("erisim_rapor"));
@@ -981,11 +987,39 @@ int MainWindow::runSelfTest(const QString &outDir, const QString &fixtureDir)
             for (const auto &[eylem, dosya] : {std::pair<const char *, const char *>{"nup", "11_nup.png"}, {"kitapcik", "12_kitapcik.png"},
                                               {"poster", "13_poster.png"}, {"gorsel_karsilastir", "14_gorsel_karsilastir.png"},
                                               {"barkod", "15_barkod.png"}, {"sekme_sirasi", "16_sekme_sirasi.png"},
-                                              {"belge_js", "17_belge_js.png"}, {"toplu", "18_toplu.png"}}) {
+                                              {"belge_js", "17_belge_js.png"}, {"toplu", "18_toplu.png"},
+                                              {"etiketle", "19_etiketle.png"}, {"sekil_alt", "20_sekil_alt_uyari.png"},
+                                              {"etiket_kaldir", "21_etiket_kaldir.png"}}) {
                 modalYakala(QString::fromLatin1(dosya));
                 a(QString::fromLatin1(eylem))->trigger();
                 kontrol(QFileInfo::exists(QDir(outDir).filePath(QString::fromLatin1(dosya))), eylem);
             }
+        }
+        // B4/B5 eylemleri kayıtlı mı (imza doğrulama bilgisi, zaman damgası, erişilebilirlik)
+        for (const char *k : {"ltv_ekle", "zaman_damgasi", "dogrula", "etiketle", "sekil_alt", "etiket_kaldir", "erisim_denetim"})
+            kontrol(m_actions.contains(QString::fromLatin1(k)), k);
+        {
+            // etiketleme çekirdeği uçtan uca: mizanpaj örneğinde etiketle, denetim sonucu iyileşir
+            Document m;
+            m.open(QDir(fixtureDir).filePath(QStringLiteral("ornek.pdf")));
+            const int onceHata = [&] {
+                int n = 0;
+                for (const auto &c : convert::accessibilityCheck(m))
+                    n += c.status == convert::Check::Fail ? 1 : 0;
+                return n;
+            }();
+            tagging::Options o;
+            o.title = QStringLiteral("Örnek");
+            tagging::autoTag(m, o);
+            int sonraHata = 0;
+            QString etiketDurumu;
+            for (const auto &c : convert::accessibilityCheck(m)) {
+                sonraHata += c.status == convert::Check::Fail ? 1 : 0;
+                if (c.title == QStringLiteral("Etiketli PDF"))
+                    etiketDurumu = c.detail;
+            }
+            kontrol(sonraHata < onceHata || onceHata == 0, "etiketleme denetimi iyileştirmedi");
+            kontrol(etiketDurumu.contains(QStringLiteral("yapı ağacı var")) || etiketDurumu.contains(QStringLiteral("Belgede yapı ağacı var")), "etiketli PDF denetimi");
         }
         arac("el");
         for (int i = 0; i < m_ribbon->count(); ++i) {

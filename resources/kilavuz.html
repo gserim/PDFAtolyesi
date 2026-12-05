@@ -25,12 +25,13 @@ opaklığını değiştirebilirsiniz. Yorumlar paneli tüm yorumları listeler; 
 <table>
 <tr><td><b>Metin Düzenle</b> <kbd>Ctrl+Shift+E</kbd></td><td>Bir satırı tıklayın, metni değiştirip Enter'a basın. Yeni metin benzer boyut, renk ve stilde yazılır.</td></tr>
 <tr><td><b>Paragraf Düzenle</b></td><td>Tüm paragrafı bir kutuda düzenler.</td></tr>
-<tr><td><b>Nesneleri Düzenle</b></td><td>Çizdiğiniz alandaki metin, resim ve çizimleri siler.</td></tr>
+<tr><td><b>Nesneleri Düzenle</b></td><td>Sayfadaki metin, resim ve çizimleri seçip taşır, boyutlandırır, siler, öne/arkaya getirir, çoğaltır; renk ve saydamlığı değiştirir, resmi başka bir resimle değiştirir. Her adım geri alınabilir.</td></tr>
 <tr><td><b>Resim Ekle / Metin Ekle</b></td><td>Sayfa içeriğine kalıcı resim veya metin yerleştirir.</td></tr>
 <tr><td><b>Bul ve Değiştir</b></td><td>Belgedeki bir sözcüğü tüm sayfalarda değiştirir.</td></tr>
 </table>
-<p class="not">PDF bir sayfa tanımlama biçimidir, kelime işlemci değildir. Metin düzenleme gömülü yazı tipini
-koruyamaz; değiştirilen metin standart bir yazı tipiyle yazılır. Kapsamlı değişiklikler için Word'e aktarıp düzenleyin.</p>
+<p class="not">PDF bir sayfa tanımlama biçimidir, kelime işlemci değildir. Metin düzenleme, yazı tipi belgeye gömülü ve
+yazdığınız harfleri içeriyorsa özgün yazı tipini korur; içermiyorsa standart yazı tipiyle yazar ve sizi uyarır.
+Kapsamlı değişiklikler için Word'e aktarıp düzenleyin.</p>
 
 <h2>4. Formlar</h2>
 <ul>
@@ -48,6 +49,12 @@ koruyamaz; değiştirilen metin standart bir yazı tipiyle yazılır. Kapsamlı 
 </ol>
 <p>Token yoksa <b>Sertifika Oluştur</b> ile kendinden imzalı bir PFX oluşturabilirsiniz (kurum içi kullanım için).
 <b>Tüm İmzaları Doğrula</b> imzanın bozulup bozulmadığını, kimin attığını ve sonradan değişiklik yapılıp yapılmadığını gösterir.</p>
+<p><b>Sertifikalama:</b> imzalarken değişiklik düzeyini seçebilirsiniz (hiçbir değişikliğe izin verme, yalnızca form doldurma,
+form doldurma + yorum). Sonradan izin verilmeyen bir değişiklik yapılırsa doğrulama bunu gösterir.
+<b>Doğrulama Bilgisi Ekle (LTV)</b> imzacının sertifika zincirini ve OCSP/CRL yanıtlarını belgeye gömer, istenirse belge zaman
+damgası da ekler; böylece sertifika süresi dolsa bile imza yıllar sonra doğrulanabilir (internet gerekir).
+<b>Belge Zaman Damgası</b> imzasız da belgenin o tarihte var olduğunu kanıtlar. <b>Tüm İmzaları Doğrula</b> her imza için
+bütünlük, sertifika, iptal durumu, zaman damgası ve imzadan sonraki değişiklikleri raporlar.</p>
 <p class="not">Nitelikli elektronik imzanın yasal geçerliliği sertifikanızı veren kuruma ve kullanım amacına bağlıdır.
 Resmi işlemlerde kurumun istediği imza biçimini (ör. PAdES) karşıladığınızı kontrol edin.</p>
 
@@ -71,13 +78,16 @@ Türkçe için <i>tur.traineddata</i> dosyası gerekir. Program klasöründeki <
 
 <h2>9. Dönüştürme</h2>
 <p>Word (DOCX/ODT), Excel (XLSX), PowerPoint (PPTX), resim (PNG/JPG/TIFF), metin, HTML, Markdown ve PDF/A.
-Word dönüştürmesi metin akışını ve biçimi korumaya çalışır; karmaşık sayfa düzenlerinde küçük kaymalar olabilir.
-Excel dönüştürmesi tabloları sütun hizasından tahmin eder.</p>
+Dönüştürme önce sayfanın mizanpajını çözümler: paragraflar, başlıklar, madde/numara listeleri, çizgili ve çizgisiz tablolar,
+resimler ve tekrar eden üst/alt bilgiler düzenlenebilir Word/Excel/PowerPoint öğelerine dönüşür. Çok sütunlu ve çok
+karmaşık sayfalarda küçük kaymalar olabilir.</p>
 
 <h2>10. Diğer araçlar</h2>
 <ul>
 <li><b>Belgeleri Karşılaştır</b>: eski ve yeni sürüm arasındaki eklenen/silinen sözcükleri işaretler.</li>
-<li><b>Erişilebilirlik Denetimi</b>: başlık, dil, etiketler, resim açıklamaları, okuma sırası ve form etiketlerini denetler, rapor verir.</li>
+<li><b>Erişilebilirlik Denetimi</b>: başlık, dil, etiketler, başlık hiyerarşisi, tablo başlıkları, resim açıklamaları, sekme sırası ve form etiketlerini denetler, rapor verir.</li>
+<li><b>Erişilebilirlik &gt; Erişilebilir PDF Yap</b>: belgeyi otomatik etiketler (başlık, paragraf, liste, tablo, şekil, bağlantı, form alanı; çizgiler ve üst/alt bilgi süs içerik olur), dili ve başlığı ayarlar. Sonra <b>Şekil Alternatif Metinleri</b> ile her resmin açıklamasını yazın, <b>Erişilebilirlik Denetimi</b> ile sonucu görün. <b>Etiketleri Kaldır</b> yapıyı siler; görünüm değişmez. Otomatik etiketleme yardımcıdır: karmaşık düzenlerde okuma sırasını ekran okuyucuyla deneyin.</li>
+<li><b>İyileştir &gt; Taramayı İyileştir</b>: eğrilik düzeltme, leke ve gölge temizleme, kenar kırpma; <b>Tarayıcıdan Tara</b> (WIA) Windows'ta tarayıcıdan doğrudan belge alır.</li>
 <li><b>Sesli Okuma</b>: sayfayı Windows konuşma motoruyla okur ve sonraki sayfaya geçer.</li>
 <li><b>Resimleri Sıkıştır, Gri Tonlama, Rasterleştir, Onar, İçindekiler, Başlıklardan Yer İmi</b>.</li>
 </ul>

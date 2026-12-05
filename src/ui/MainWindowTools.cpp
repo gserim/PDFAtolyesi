@@ -16,7 +16,9 @@
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QGridLayout>
 #include <QLabel>
+#include <QScrollArea>
 #include <QListWidget>
 #include <QComboBox>
 #include <QLineEdit>
@@ -41,6 +43,7 @@
 #include "core/PageOps.h"
 #include "core/ScanClean.h"
 #include "core/Signatures.h"
+#include "core/Tagging.h"
 #include "ui/AnnotDialogs.h"
 #include "ui/Dialogs.h"
 #include "ui/DocumentTab.h"
@@ -935,6 +938,111 @@ void MainWindow::buildToolActions()
         if (f.open(QIODevice::WriteOnly) && f.write(html.toUtf8()) > 0)
             openResult(y, tr("Erişilebilirlik raporu kaydedildi."));
     });
+    act(QStringLiteral("etiketle"), tr("Erişilebilir PDF Yap (Etiketle)"), QStringLiteral("universal-access"), [this, T] {
+        const bool zaten = tagging::isTagged(T()->doc());
+        const QString mevcutBaslik = T()->doc().metadata(FZ_META_INFO_TITLE);
+        QVariantMap v = askForm(this, tr("Erişilebilir PDF Yap"),
+                                {{Field::Choice, QStringLiteral("dil"), tr("Belge dili"), QStringLiteral("tr-TR"),
+                                  {QStringLiteral("tr-TR"), QStringLiteral("en-US"), QStringLiteral("de-DE"), QStringLiteral("fr-FR"), QStringLiteral("ar")}},
+                                 {Field::Text, QStringLiteral("baslik"), tr("Belge başlığı"), mevcutBaslik.isEmpty() ? QFileInfo(T()->suggestedName()).completeBaseName() : mevcutBaslik},
+                                 {Field::Check, QStringLiteral("th"), tr("Tabloların ilk satırı başlık hücresi olsun"), true},
+                                 {Field::Text, QStringLiteral("alt"), tr("Alternatif metni olmayan şekiller için geçici metin"), QString(),
+                                  {}, tr("Boş bırakırsanız şekiller denetimde eksik görünür; sonra Şekil Alternatif Metinleri ile girin.")},
+                                 {Field::Check, QStringLiteral("yeniden"), tr("Mevcut etiketleri silip yeniden etiketle"), zaten}},
+                                zaten ? tr("Belge zaten etiketli. Yeniden etiketlemek mevcut yapı ağacını ve alternatif metinleri değiştirir.")
+                                      : tr("Başlık, paragraf, liste, tablo ve şekiller mizanpaj çözümlemesiyle algılanır; çizgiler, üst/alt bilgi ve arka planlar süs içerik olarak işaretlenir."), 600);
+        if (v.isEmpty())
+            return;
+        tagging::Options o;
+        o.language = v[QStringLiteral("dil")].toString();
+        o.title = v[QStringLiteral("baslik")].toString();
+        o.firstRowHeader = v[QStringLiteral("th")].toBool();
+        o.placeholderAlt = v[QStringLiteral("alt")].toString();
+        o.replace = v[QStringLiteral("yeniden")].toBool();
+        if (zaten && !o.replace) {
+            warn(this, tr("Belge zaten etiketli. Yeniden etiketlemek için ilgili seçeneği işaretleyin."));
+            return;
+        }
+        tagging::Report r;
+        const bool ok = runWithProgress(tr("Etiketleniyor…"), [&](auto &p) {
+            if (zaten)
+                tagging::removeTags(T()->doc());
+            o.replace = false;
+            r = tagging::autoTag(T()->doc(), o, p);
+        });
+        T()->refresh();
+        if (!ok)
+            return;
+        QString ozet = tr("%1 başlık, %2 paragraf, %3 liste, %4 tablo, %5 şekil, %6 bağlantı, %7 form alanı etiketlendi; %8 süs içerik ayrıldı.")
+                           .arg(r.headings).arg(r.paragraphs).arg(r.lists).arg(r.tables).arg(r.figures).arg(r.links).arg(r.forms).arg(r.artifacts);
+        if (!r.warnings.isEmpty())
+            ozet += QStringLiteral("\n\n• ") + r.warnings.join(QStringLiteral("\n• "));
+        QMessageBox::information(this, tr("Erişilebilir PDF"), ozet + tr("\n\nKaydetmeyi unutmayın. Sonuç için Erişilebilirlik Denetimi'ni çalıştırabilirsiniz."));
+    });
+    act(QStringLiteral("sekil_alt"), tr("Şekil Alternatif Metinleri"), QStringLiteral("image"), [this, T] {
+        QList<tagging::FigureInfo> fl;
+        if (!tagging::isTagged(T()->doc())) {
+            warn(this, tr("Belge etiketli değil. Önce \"Erişilebilir PDF Yap\" komutunu çalıştırın."));
+            return;
+        }
+        fl = tagging::figures(T()->doc());
+        if (fl.isEmpty()) {
+            QMessageBox::information(this, tr("Şekil Alternatif Metinleri"), tr("Yapı ağacında şekil yok."));
+            return;
+        }
+        QDialog d(this);
+        d.setWindowTitle(tr("Şekil Alternatif Metinleri"));
+        auto *v = new QVBoxLayout(&d);
+        v->addWidget(new QLabel(tr("Görme engelli kullanıcılar için her şeklin ne anlattığını yazın. Süs amaçlı şekilleri boş bırakmak yerine kısa bir açıklama girin.")));
+        auto *alan = new QScrollArea;
+        alan->setWidgetResizable(true);
+        auto *ic = new QWidget;
+        auto *g = new QGridLayout(ic);
+        QList<QLineEdit *> girdiler;
+        for (int i = 0; i < fl.size(); ++i) {
+            auto *kucuk = new QLabel;
+            kucuk->setFixedSize(120, 90);
+            kucuk->setAlignment(Qt::AlignCenter);
+            kucuk->setFrameShape(QFrame::StyledPanel);
+            if (!fl[i].box.isEmpty()) {
+                const double olcek = 1.5;
+                QImage tam = T()->doc().render(fl[i].page, olcek);
+                const QRect kes = QRectF(fl[i].box.x() * olcek, fl[i].box.y() * olcek, fl[i].box.width() * olcek, fl[i].box.height() * olcek).toAlignedRect().intersected(tam.rect());
+                if (!kes.isEmpty())
+                    kucuk->setPixmap(QPixmap::fromImage(tam.copy(kes)).scaled(kucuk->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            }
+            auto *e = new QLineEdit(fl[i].alt);
+            e->setPlaceholderText(tr("Alternatif metin"));
+            girdiler.append(e);
+            g->addWidget(kucuk, i, 0);
+            g->addWidget(new QLabel(tr("Sayfa %1").arg(fl[i].page + 1)), i, 1);
+            g->addWidget(e, i, 2);
+        }
+        g->setColumnStretch(2, 1);
+        alan->setWidget(ic);
+        v->addWidget(alan, 1);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        v->addWidget(bb);
+        d.resize(720, 520);
+        if (d.exec() != QDialog::Accepted)
+            return;
+        T()->run([&] {
+            for (int i = 0; i < fl.size(); ++i)
+                if (girdiler[i]->text().trimmed() != fl[i].alt.trimmed())
+                    tagging::setFigureAlt(T()->doc(), fl[i].objNum, girdiler[i]->text().trimmed());
+        }, tr("Alternatif metinler kaydedildi."));
+    });
+    act(QStringLiteral("etiket_kaldir"), tr("Etiketleri Kaldır"), QStringLiteral("eraser"), [this, T] {
+        if (!tagging::isTagged(T()->doc())) {
+            QMessageBox::information(this, tr("Etiketleri Kaldır"), tr("Belge etiketli değil."));
+            return;
+        }
+        if (QMessageBox::question(this, tr("Etiketleri Kaldır"), tr("Yapı ağacı ve işaretli içerik kaldırılacak; görünüm değişmez ama ekran okuyucu desteği kaybolur. Devam edilsin mi?")) != QMessageBox::Yes)
+            return;
+        T()->run([&] { tagging::removeTags(T()->doc()); }, tr("Etiketler kaldırıldı."));
+    });
     act(QStringLiteral("sesli"), tr("Okumaya Başla"), QStringLiteral("volume-up"), [this] { readAloud(); });
     act(QStringLiteral("sesli_dur"), tr("Durdur"), QStringLiteral("stop"), [this] {
         m_speech->stop();
@@ -1447,7 +1555,7 @@ void MainWindow::showToolsCenter()
         {tr("İşaretle"), {"filigran", "arkaplan", "ust_alt", "sayfa_no", "bates", "damga", "imza_gorsel", "barkod", "ek_ekle"}},
         {tr("Güvenlik"), {"parola", "parola_kaldir", "dijital_imza", "dogrula", "ltv_ekle", "zaman_damgasi", "sertifika", "karart", "karart_ara", "karart_uygula", "meta_temizle"}},
         {tr("Formlar"), {"alan_metin", "alan_onay", "alan_secenek", "alan_acilir", "alan_tarih", "alan_imza", "form_doldur", "form_disa", "form_ice", "form_duz", "alan_betik", "sekme_sirasi", "belge_js"}},
-        {tr("İnceleme"), {"yorumlar_panel", "yorum_ozet", "karsilastir", "gorsel_karsilastir", "yazim", "sozcuk", "erisim_denetim", "sesli", "icindekiler", "yer_imi_oto"}},
+        {tr("İnceleme"), {"yorumlar_panel", "yorum_ozet", "karsilastir", "gorsel_karsilastir", "yazim", "sozcuk", "erisim_denetim", "etiketle", "sekil_alt", "sesli", "icindekiler", "yer_imi_oto"}},
     };
     QDialog d(this);
     d.setWindowTitle(tr("Araçlar Merkezi"));
