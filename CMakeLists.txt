@@ -31,6 +31,11 @@ add_library(pdfcore STATIC
     src/core/Forms.cpp
     src/core/Signatures.cpp
     src/core/Convert.cpp
+    src/core/Layout.cpp
+    src/core/VisualCompare.cpp
+    src/core/DocExtras.cpp
+    src/core/Barcode.cpp
+    src/core/Batch.cpp
 )
 # MuPDF Tesseract ile derlendiyse OCR açılır (Windows çözümü varsayılan olarak içerir)
 if(WIN32)
@@ -92,6 +97,10 @@ if(PDFATOLYESI_TESTS)
     target_link_libraries(core_tests PRIVATE pdfcore)
     target_compile_definitions(core_tests PRIVATE FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
     add_test(NAME core_tests COMMAND core_tests)
+    add_executable(extra_tests tests/extra_tests.cpp)
+    target_link_libraries(extra_tests PRIVATE pdfcore)
+    target_compile_definitions(extra_tests PRIVATE FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME extra_tests COMMAND extra_tests)
 endif()
 
 install(TARGETS PDFAtolyesi RUNTIME DESTINATION .)

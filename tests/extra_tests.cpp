@@ -1,0 +1,406 @@
+// Aşama A1/A2 çekirdek testleri: yerleşim, görsel karşılaştırma, ekler, katmanlar, betikler,
+// form betikleri, toplu işlem.
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <cstdio>
+
+#include "core/Annotations.h"
+#include "core/Batch.h"
+#include "core/Barcode.h"
+#include "core/Forms.h"
+#include "core/DocExtras.h"
+#include "core/Document.h"
+#include "core/Editing.h"
+#include "core/Layout.h"
+#include "core/PageMarks.h"
+#include "core/PageOps.h"
+#include "core/VisualCompare.h"
+
+using namespace pa;
+
+static int g_hata = 0;
+#define KONTROL(kosul)                                                                          \
+    do {                                                                                        \
+        if (!(kosul)) {                                                                         \
+            std::fprintf(stderr, "BAŞARISIZ %s:%d  %s\n", __FILE__, __LINE__, #kosul);          \
+            ++g_hata;                                                                           \
+        }                                                                                       \
+    } while (0)
+
+static QString yaz(const QString &yol, const QByteArray &d)
+{
+    QFile f(yol);
+    f.open(QIODevice::WriteOnly);
+    f.write(d);
+    return yol;
+}
+
+int main(int argc, char **argv)
+{
+    QString fix = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral(FIXTURE_DIR);
+    QTemporaryDir tmp;
+    if (qEnvironmentVariableIsSet("TEST_SAKLA"))
+        tmp.setAutoRemove(false);
+    std::fprintf(stderr, "tmp=%s\n", qPrintable(tmp.path()));
+    try {
+        Document d;
+        d.open(fix + "/ornek.pdf");
+        annots::addNote(d, 0, QPointF(300, 300), QStringLiteral("kaynak not"), AnnotStyle());
+
+        // ---- N-up ----
+        layout::NUpOptions nu;
+        nu.border = true;
+        const QString nupYol = tmp.filePath(QStringLiteral("nup.pdf"));
+        layout::nup(d, {}, nu, nupYol);
+        Document n;
+        n.open(nupYol);
+        KONTROL(n.pageCount() == 2);
+        KONTROL(n.pageSize(0).width() > n.pageSize(0).height());
+        const QString t0 = n.pageText(0), t1 = n.pageText(1);
+        KONTROL(t0.contains(QStringLiteral("Başlık 1")) && t0.contains(QStringLiteral("Başlık 2")));
+        KONTROL(t1.contains(QStringLiteral("Başlık 3")) && !t1.contains(QStringLiteral("Başlık 1")));
+        // sol ve sağ yarıda içerik var; sayfa metni sol yarıda "Başlık 1"
+        const QRectF b1 = n.search(0, QStringLiteral("Başlık 1")).value(0);
+        const QRectF b2 = n.search(0, QStringLiteral("Başlık 2")).value(0);
+        KONTROL(!b1.isEmpty() && !b2.isEmpty() && b1.center().x() < n.pageSize(0).width() / 2 && b2.center().x() > n.pageSize(0).width() / 2);
+        KONTROL(b1.top() < n.pageSize(0).height() / 2);      // üstte kalmalı (ters çevrilmedi)
+        // yorum (not) sayfaya işlendi: render'da yorum simgesi kaynak sayfada yok ama çıktıda piksel var
+        QImage r = n.render(0, 1.0);
+        KONTROL(!r.isNull());
+
+        // 2x2 ve seçili sayfalar, boş yer
+        nu.cols = 2; nu.rows = 2; nu.sheet = QSizeF(595.28, 841.89);
+        layout::nup(d, {2, -1, 0}, nu, tmp.filePath(QStringLiteral("nup4.pdf")));
+        Document n4;
+        n4.open(tmp.filePath(QStringLiteral("nup4.pdf")));
+        KONTROL(n4.pageCount() == 1 && n4.pageText(0).contains(QStringLiteral("Başlık 3")) && n4.pageText(0).contains(QStringLiteral("Başlık 1")));
+
+        // ---- kitapçık ----
+        KONTROL((layout::bookletOrder(8) == QList<int>{7, 0, 1, 6, 5, 2, 3, 4}));
+        KONTROL((layout::bookletOrder(3) == QList<int>{-1, 0, 1, 2}));
+        layout::BookletOptions bo;
+        layout::booklet(d, {}, bo, tmp.filePath(QStringLiteral("kitapcik.pdf")));
+        Document kt;
+        kt.open(tmp.filePath(QStringLiteral("kitapcik.pdf")));
+        KONTROL(kt.pageCount() == 2);
+        KONTROL(kt.pageText(0).contains(QStringLiteral("Başlık 1")) && kt.pageText(1).contains(QStringLiteral("Başlık 2")) &&
+                kt.pageText(1).contains(QStringLiteral("Başlık 3")));
+
+        // ---- poster ----
+        layout::PosterOptions po;
+        layout::poster(d, 0, po, tmp.filePath(QStringLiteral("poster.pdf")));
+        Document ps;
+        ps.open(tmp.filePath(QStringLiteral("poster.pdf")));
+        KONTROL(ps.pageCount() == 4);
+
+        // ---- görsel karşılaştırma ----
+        Document yeni;
+        yeni.open(fix + "/ornek.pdf");
+        edit::findReplace(yeni, QStringLiteral("İstanbul"), QStringLiteral("Ankara"), {1});
+        Document eski;
+        eski.open(fix + "/ornek.pdf");
+        auto sonuc = vcompare::compareToPdf(eski, yeni, vcompare::Mode::Overlay, 80, tmp.filePath(QStringLiteral("fark.pdf")));
+        KONTROL(sonuc.size() == 3 && sonuc[0].changedPercent < 0.01 && sonuc[1].changedPercent > 0.5);
+        Document fk;
+        fk.open(tmp.filePath(QStringLiteral("fark.pdf")));
+        KONTROL(fk.pageCount() == 3);
+        QImage fi = fk.render(1, 1.0);
+        bool kirmizi = false, yesil = false;
+        for (int y = 0; y < fi.height() && !(kirmizi && yesil); ++y)
+            for (int x = 0; x < fi.width(); ++x) {
+                QColor c = fi.pixelColor(x, y);
+                if (c.red() > 180 && c.green() < 90) kirmizi = true;
+                if (c.green() > 130 && c.red() < 80) yesil = true;
+            }
+        KONTROL(kirmizi && yesil);
+        auto yan = vcompare::compareToPdf(eski, yeni, vcompare::Mode::SideBySide, 60, tmp.filePath(QStringLiteral("yan.pdf")));
+        Document yd;
+        yd.open(tmp.filePath(QStringLiteral("yan.pdf")));
+        KONTROL(yd.pageSize(0).width() > 2.5 * eski.pageSize(0).width());
+        // sayfa sayıları farklı
+        Document kisa;
+        kisa.open(fix + "/ornek.pdf");
+        pages::remove(kisa, {2});
+        auto fs = vcompare::compareToPdf(eski, kisa, vcompare::Mode::DiffOnly, 50, tmp.filePath(QStringLiteral("fs.pdf")));
+        KONTROL(fs.size() == 3 && fs[2].onlyOld);
+
+        // ---- ekler ----
+        const QString ekYol = yaz(tmp.filePath(QStringLiteral("not.txt")), "Merhaba ek ğüşiöç");
+        attach::add(d, ekYol, QStringLiteral("açıklama"));
+        auto ekler = attach::list(d);
+        KONTROL(ekler.size() == 1 && ekler[0].name == QStringLiteral("not.txt") && ekler[0].size == QFileInfo(ekYol).size());
+        KONTROL(ekler[0].description == QStringLiteral("açıklama"));
+        const QString ek2 = yaz(tmp.filePath(QStringLiteral("a.csv")), "1;2\n3;4\n");
+        attach::add(d, ek2);
+        KONTROL(attach::list(d).size() == 2);
+        const QString kayit = tmp.filePath(QStringLiteral("ekli.pdf"));
+        d.save(kayit);
+        Document ek;
+        ek.open(kayit);
+        ekler = attach::list(ek);
+        KONTROL(ekler.size() == 2);
+        for (const auto &a : ekler)
+            if (a.name == QStringLiteral("not.txt")) {
+                attach::extract(ek, a, tmp.filePath(QStringLiteral("cikan.txt")));
+                KONTROL(QFile(tmp.filePath(QStringLiteral("cikan.txt"))).size() == QFileInfo(ekYol).size());
+                KONTROL(attach::data(ek, a) == QByteArray("Merhaba ek ğüşiöç"));
+            }
+        attach::remove(ek, ekler[0]);
+        KONTROL(attach::list(ek).size() == 1);
+        ek.undo();
+        KONTROL(attach::list(ek).size() == 2);
+
+        // ---- katmanlar ----
+        const QByteArray pdfKatman =
+            "%PDF-1.5\n1 0 obj<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R]/D<</Order[5 0 R 6 0 R]/ON[5 0 R 6 0 R]>>>>>>endobj\n"
+            "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+            "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Properties<</A 5 0 R/B 6 0 R>>>>>>endobj\n"
+            "4 0 obj<</Length 120>>stream\n/OC /A BDC 1 0 0 rg 10 10 80 80 re f EMC /OC /B BDC 0 0 1 rg 110 110 80 80 re f EMC\nendstream endobj\n"
+            "5 0 obj<</Type/OCG/Name(Kırmızı)>>endobj\n6 0 obj<</Type/OCG/Name(Mavi)>>endobj\n"
+            "trailer<</Root 1 0 R/Size 7>>\n%%EOF\n";
+        Document kd;
+        kd.openFromBuffer(pdfKatman, QStringLiteral("katman.pdf"));
+        auto kl = layers::list(kd);
+        KONTROL(kl.size() == 2 && kl[0].name == QStringLiteral("Kırmızı") && kl[0].visible && kl[1].visible);
+        QImage once = kd.render(0, 1.0);
+        KONTROL(once.pixelColor(50, 150).red() > 200 && once.pixelColor(150, 50).blue() > 200);   // (y aşağı): kırmızı altta
+        layers::setVisible(kd, kl[0].ui, false);
+        QImage sonra = kd.render(0, 1.0);
+        KONTROL(sonra.pixelColor(50, 150).red() > 240 && sonra.pixelColor(50, 150).green() > 240);  // beyaz
+        KONTROL(sonra.pixelColor(150, 50).blue() > 200);
+        KONTROL(!layers::list(kd)[0].visible);
+        layers::hideAll(kd);
+        KONTROL(!layers::list(kd)[1].visible);
+        layers::showAll(kd);
+        KONTROL(layers::list(kd)[0].visible && layers::list(kd)[1].visible);
+        layers::setVisible(kd, kl[1].ui, false);
+        Document kd2;
+        kd2.openFromBuffer(kd.toBytes(), QStringLiteral("k2.pdf"));
+        for (const auto &l : layers::list(kd2))     // MuPDF kaydederken sırayı değiştirebilir; ada göre bak
+            KONTROL(l.visible == (l.name == QStringLiteral("Kırmızı")));
+
+        // ---- belge betikleri ----
+        Document js;
+        js.open(fix + "/ornek.pdf");
+        KONTROL(docjs::list(js).isEmpty());
+        docjs::set(js, {docjs::Script::Document, QStringLiteral("baslangic"), QStringLiteral("var x = 1; // ğ")});
+        docjs::set(js, {docjs::Script::Document, QStringLiteral("a_ilk"), QStringLiteral("var y = 2;")});
+        docjs::set(js, {docjs::Script::OpenAction, QString(), QStringLiteral("app.alert('merhaba');")});
+        docjs::set(js, {docjs::Script::BeforePrint, QString(), QStringLiteral("var z = 3;")});
+        docjs::set(js, {docjs::Script::Document, QStringLiteral("baslangic"), QStringLiteral("var x = 5;")});
+        auto jl = docjs::list(js);
+        KONTROL(jl.size() == 4);
+        Document js2;
+        js2.openFromBuffer(js.toBytes(), QStringLiteral("js.pdf"));
+        jl = docjs::list(js2);
+        KONTROL(jl.size() == 4 && jl[0].name == QStringLiteral("a_ilk") && jl[1].code == QStringLiteral("var x = 5;"));
+        bool acilis = false, yazdir = false;
+        for (const auto &s : jl) {
+            if (s.trigger == docjs::Script::OpenAction && s.code.contains(QStringLiteral("merhaba"))) acilis = true;
+            if (s.trigger == docjs::Script::BeforePrint) yazdir = true;
+        }
+        KONTROL(acilis && yazdir);
+        docjs::remove(js2, jl[0]);
+        docjs::remove(js2, {docjs::Script::OpenAction, QString(), QString()});
+        KONTROL(docjs::list(js2).size() == 2);
+
+        // ---- barkod ----
+        {
+            const QString dir = tmp.filePath(QStringLiteral("barkod"));
+            QDir().mkpath(dir);
+            struct B { barcode::Type t; QString metin; QString ad; barcode::QrLevel l; };
+            const QList<B> liste = {
+                {barcode::Type::QR, QStringLiteral("https://ornek.com/pdf-atolyesi?x=1"), QStringLiteral("qr1"), barcode::QrLevel::Medium},
+                {barcode::Type::QR, QStringLiteral("Merhaba dünya ğüşiöç İ"), QStringLiteral("qr2"), barcode::QrLevel::High},
+                {barcode::Type::QR, QString(300, QLatin1Char('A')) + QStringLiteral("0123456789"), QStringLiteral("qr3"), barcode::QrLevel::Low},
+                {barcode::Type::QR, QString(900, QLatin1Char('k')), QStringLiteral("qr4"), barcode::QrLevel::Quartile},
+                {barcode::Type::Code128, QStringLiteral("PDF-Atolyesi 2026"), QStringLiteral("c128a"), barcode::QrLevel::Low},
+                {barcode::Type::Code128, QStringLiteral("123456789012"), QStringLiteral("c128b"), barcode::QrLevel::Low},
+                {barcode::Type::Code39, QStringLiteral("ABC-123"), QStringLiteral("c39"), barcode::QrLevel::Low},
+                {barcode::Type::EAN13, QStringLiteral("590123412345"), QStringLiteral("ean"), barcode::QrLevel::Low},
+            };
+            for (const B &b : liste) {
+                const QImage im = barcode::render(b.t, b.metin, 6, b.l);
+                KONTROL(!im.isNull());
+                im.save(dir + QLatin1Char('/') + b.ad + QStringLiteral(".png"));
+                yaz(dir + QLatin1Char('/') + b.ad + QStringLiteral(".txt"), b.metin.toUtf8());
+            }
+            QString hata;
+            KONTROL(!barcode::valid(barcode::Type::Code128, QStringLiteral("ğ"), &hata) && !hata.isEmpty());
+            KONTROL(!barcode::valid(barcode::Type::EAN13, QStringLiteral("5901234123450"), &hata));   // yanlış kontrol hanesi
+            KONTROL(barcode::valid(barcode::Type::EAN13, QStringLiteral("5901234123457"), &hata));
+            KONTROL(!barcode::valid(barcode::Type::Code39, QStringLiteral("abc*"), &hata));
+            int ver = 0;
+            barcode::qrModules(QStringLiteral("a"), barcode::QrLevel::Low, &ver);
+            KONTROL(ver == 1);
+            barcode::qrModules(QString(100, QLatin1Char('a')), barcode::QrLevel::High, &ver);
+            KONTROL(ver > 5);
+            if (qEnvironmentVariableIsSet("BARKOD_DIR")) {
+                QDir().mkpath(QString::fromLocal8Bit(qgetenv("BARKOD_DIR")));
+                for (const B &b : liste)
+                    QFile::copy(dir + QLatin1Char('/') + b.ad + QStringLiteral(".png"), QString::fromLocal8Bit(qgetenv("BARKOD_DIR")) + QLatin1Char('/') + b.ad + QStringLiteral(".png")),
+                    QFile::copy(dir + QLatin1Char('/') + b.ad + QStringLiteral(".txt"), QString::fromLocal8Bit(qgetenv("BARKOD_DIR")) + QLatin1Char('/') + b.ad + QStringLiteral(".txt"));
+            }
+        }
+
+        // ---- form betikleri ----
+        {
+            Document f;
+            f.open(fix + "/ornek.pdf");
+            const int a = forms::create(f, 0, QRectF(50, 700, 100, 20), forms::FieldType::Text, QStringLiteral("A"));
+            const int b = forms::create(f, 0, QRectF(200, 700, 100, 20), forms::FieldType::Text, QStringLiteral("B"));
+            const int c = forms::create(f, 0, QRectF(50, 650, 100, 20), forms::FieldType::Text, QStringLiteral("C"));
+            forms::FieldScript sc;
+            sc.calc = forms::FieldScript::Calc::Sum;
+            sc.calcFields = {QStringLiteral("A"), QStringLiteral("B")};
+            sc.format = forms::FieldScript::Format::Number;
+            sc.decimals = 2;
+            sc.separator = 1;
+            forms::setScript(f, 0, c, sc);
+            forms::setValue(f, 0, a, QStringLiteral("10"));
+            forms::setValue(f, 0, b, QStringLiteral("5.5"));
+            forms::recalculate(f);
+            forms::FieldInfo ci;
+            KONTROL(forms::find(f, 0, c, ci));
+            KONTROL(ci.value.toDouble() == 15.5);
+            KONTROL(forms::formattedValue(f, 0, c) == QStringLiteral("15.50"));
+            const forms::FieldScript oku = forms::script(f, 0, c);
+            KONTROL(oku.calc == forms::FieldScript::Calc::Sum);
+            KONTROL(oku.format == forms::FieldScript::Format::Number);
+            KONTROL(oku.calcFields.contains(QStringLiteral("A")) && oku.calcFields.contains(QStringLiteral("B")));
+            // doğrulama
+            forms::FieldScript dv;
+            dv.lowerLimit = dv.upperLimit = true;
+            dv.lower = 0;
+            dv.upper = 100;
+            forms::setScript(f, 0, a, dv);
+            KONTROL(forms::validateValue(f, 0, a, QStringLiteral("50")));
+            KONTROL(!forms::validateValue(f, 0, a, QStringLiteral("150")));
+            KONTROL(!forms::validateValue(f, 0, a, QStringLiteral("-1")));
+            // sekme sırası
+            forms::setTabOrder(f, 0, {c, b, a});
+            const QList<int> so = forms::tabOrder(f, 0);
+            KONTROL(so.size() == 3 && so[0] == c && so[1] == b && so[2] == a);
+            forms::autoTabOrder(f, 0, forms::TabMode::Row);
+            const QList<int> sr = forms::tabOrder(f, 0);
+            KONTROL(sr.size() == 3 && sr[0] == c && sr[1] == a && sr[2] == b);   // sayfa uzayı: küçük y = üstte (C önce), sonra A, B soldan sağa
+            // kaydet / yükle
+            const QString fy = tmp.filePath(QStringLiteral("form.pdf"));
+            f.save(fy);
+            Document g;
+            g.open(fy);
+            const auto lst = forms::listAll(g);
+            KONTROL(lst.size() == 3);
+            for (const auto &fi : lst)
+                if (fi.name == QStringLiteral("C"))
+                    KONTROL(forms::script(g, fi.page, fi.id).calc == forms::FieldScript::Calc::Sum);
+        }
+
+        // ---- toplu işlem ----
+        {
+            QDir().mkpath(tmp.filePath(QStringLiteral("toplu")));
+            const QString g1 = tmp.filePath(QStringLiteral("toplu/bir.pdf"));
+            const QString g2 = tmp.filePath(QStringLiteral("toplu/iki.pdf"));
+            QFile::copy(fix + "/ornek.pdf", g1);
+            QFile::copy(fix + "/ornek.pdf", g2);
+            const QString bozuk = yaz(tmp.filePath(QStringLiteral("toplu/bozuk.pdf")), "bu pdf degil");
+            batch::Job job;
+            job.files = {g1, bozuk, g2};
+            job.outDir = tmp.filePath(QStringLiteral("toplu/cikti"));
+            batch::Step w;
+            w.kind = QStringLiteral("filigran");
+            w.params = {{QStringLiteral("metin"), QStringLiteral("GIZLI")}};
+            batch::Step no;
+            no.kind = QStringLiteral("sayfa_no");
+            batch::Step mt;
+            mt.kind = QStringLiteral("meta");
+            mt.params = {{QStringLiteral("baslik"), QStringLiteral("Toplu Baslik")}};
+            batch::Step ak;
+            ak.kind = QStringLiteral("aktar");
+            ak.params = {{QStringLiteral("bicim"), QStringLiteral("txt")}};
+            job.steps = {w, no, mt, ak};
+            // şablon gidiş-dönüş
+            const QList<batch::Step> geri = batch::stepsFromJson(batch::stepsToJson(job.steps));
+            KONTROL(geri.size() == 4 && geri[0].kind == QStringLiteral("filigran") &&
+                    geri[0].params.value(QStringLiteral("metin")).toString() == QStringLiteral("GIZLI"));
+            bool yakalandi = false;
+            try { batch::stepsFromJson("{bozuk"); } catch (const std::exception &) { yakalandi = true; }
+            KONTROL(yakalandi);
+            int cagri = 0;
+            const auto sonuc = batch::run(job, [&](int, int, const QString &) { ++cagri; return true; });
+            KONTROL(cagri >= 3);
+            KONTROL(sonuc.size() == 3);
+            KONTROL(sonuc[0].ok && sonuc[2].ok && !sonuc[1].ok && !sonuc[1].error.isEmpty());
+            KONTROL(QFile::exists(sonuc[0].output) && sonuc[0].output.endsWith(QStringLiteral("bir_islendi.pdf")));
+            KONTROL(sonuc[0].extra.size() == 1 && QFile::exists(sonuc[0].extra[0]));
+            Document o;
+            o.open(sonuc[0].output);
+            KONTROL(o.pageText(0).contains(QStringLiteral("GIZLI")));
+            KONTROL(o.metadata(FZ_META_INFO_TITLE) == QStringLiteral("Toplu Baslik"));
+            // parola + açma
+            batch::Job pj;
+            pj.files = {g1};
+            pj.outDir = job.outDir;
+            pj.suffix = QStringLiteral("_p");
+            batch::Step pw;
+            pw.kind = QStringLiteral("parola");
+            pw.params = {{QStringLiteral("kullanici"), QStringLiteral("abc")}};
+            pj.steps = {pw};
+            const auto pr = batch::run(pj);
+            KONTROL(pr.size() == 1 && pr[0].ok);
+            Document pd;
+            pd.open(pr[0].output);
+            KONTROL(pd.needsPassword() && !pd.authenticate(QStringLiteral("yanlis")));
+            Document pd2;
+            pd2.open(pr[0].output);
+            KONTROL(pd2.authenticate(QStringLiteral("abc")));
+            batch::Job aj;
+            aj.files = {pr[0].output};
+            aj.password = QStringLiteral("abc");
+            aj.outDir = job.outDir;
+            aj.suffix = QStringLiteral("_acik");
+            batch::Step pk;
+            pk.kind = QStringLiteral("parola_kaldir");
+            aj.steps = {pk};
+            const auto ar = batch::run(aj);
+            KONTROL(ar.size() == 1 && ar[0].ok);
+            Document ad;
+            ad.open(ar[0].output);
+            KONTROL(!ad.needsPassword());
+            // sayfa silme: tüm sayfalar silinemez
+            batch::Job sj;
+            sj.files = {g1};
+            sj.outDir = job.outDir;
+            sj.suffix = QStringLiteral("_s");
+            batch::Step ss;
+            ss.kind = QStringLiteral("sayfa_sil");
+            ss.params = {{QStringLiteral("sayfalar"), QStringLiteral("1-999")}};
+            sj.steps = {ss};
+            const auto sr2 = batch::run(sj);
+            KONTROL(sr2.size() == 1 && !sr2[0].ok);
+            // kaynağın üzerine yazma koruması
+            batch::Job uj;
+            uj.files = {g2};
+            uj.suffix = QString();
+            uj.steps = {mt};
+            const auto ur = batch::run(uj);
+            KONTROL(ur.size() == 1 && !ur[0].ok);
+            uj.overwrite = true;
+            const auto ur2 = batch::run(uj);
+            KONTROL(ur2.size() == 1 && ur2[0].ok);
+            Document ud;
+            ud.open(g2);
+            KONTROL(ud.metadata(FZ_META_INFO_TITLE) == QStringLiteral("Toplu Baslik"));
+        }
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "İSTİSNA: %s\n", e.what());
+        ++g_hata;
+    }
+    if (g_hata) {
+        std::fprintf(stderr, "%d TEST BAŞARISIZ\n", g_hata);
+        return 1;
+    }
+    std::printf("TÜM EK TESTLER GEÇTİ\n");
+    return 0;
+}
