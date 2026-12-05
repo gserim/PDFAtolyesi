@@ -8,6 +8,7 @@
 
 #include "core/Document.h"
 #include "core/PageOps.h"
+#include "core/Annotations.h"
 
 using namespace pa;
 
@@ -131,6 +132,140 @@ int main(int argc, char **argv)
         Document d6;
         d6.open(tmp.filePath("parca.pdf"));
         KONTROL(d6.pageCount() == 2 && d6.pageText(1).contains(QStringLiteral("Başlık 3")));
+
+
+        // ---- akış metin seçimi ----
+        {
+            Document a;
+            a.open(fix + "/ornek.pdf");
+            QRectF b = a.search(0, QStringLiteral("Başlık")).value(0);
+            QPointF p1(b.left() + 1, b.center().y()), p2(b.right() - 1, b.center().y());
+            KONTROL(!a.selectionQuads(0, p1, p2).isEmpty());
+            KONTROL(a.selectionText(0, p1, p2).startsWith(QStringLiteral("Başlı")));
+        }
+
+        // ---- açıklamalar ----
+        {
+            Document a;
+            a.open(fix + "/ornek.pdf");
+            AnnotStyle st;
+            st.author = QStringLiteral("Test Yazarı");
+            QRectF b = a.search(0, QStringLiteral("Başlık")).value(0);
+            int vurgu = annots::addTextMarkup(a, 0, "Highlight", a.selectionQuads(0, b.topLeft() + QPointF(1, 3), b.bottomRight() - QPointF(1, 3)), st, QStringLiteral("önemli"));
+            KONTROL(vurgu > 0);
+            int notId = annots::addNote(a, 0, QPointF(400, 100), QStringLiteral("Yapışkan not ğüşı"), st);
+            st.fontSize = 14;
+            int daktilo = annots::addFreeText(a, 0, QRectF(60, 300, 260, 40), QStringLiteral("Şişli ğüı İĞ"), st, false);
+            QPointF uc(50, 500);
+            int cagri = annots::addFreeText(a, 0, QRectF(200, 470, 160, 50), QStringLiteral("Çağrı metni"), st, true, &uc);
+            int kutu = annots::addShape(a, 0, false, QRectF(100, 600, 120, 80), st);
+            int elips = annots::addShape(a, 0, true, QRectF(250, 600, 120, 80), st, true);
+            int ok = annots::addLine(a, 1, QPointF(50, 50), QPointF(200, 120), st, true);
+            MeasureScale olcek;
+            olcek.paper = 1; olcek.paperUnit = QStringLiteral("cm"); olcek.real = 2; olcek.realUnit = QStringLiteral("m");
+            KONTROL(olcek.lengthText(72.0 / 2.54) == QStringLiteral("2,00 m"));
+            int mesafe = annots::addLine(a, 1, QPointF(50, 200), QPointF(250, 200), st, false, olcek.lengthText(200), true);
+            int cokgen = annots::addPolygon(a, 1, {QPointF(300, 300), QPointF(400, 300), QPointF(350, 380)}, true, st);
+            int kalem = annots::addInk(a, 1, {{QPointF(60, 400), QPointF(80, 420), QPointF(120, 410)}, {QPointF(60, 450), QPointF(150, 450)}}, st);
+            QImage damga(300, 100, QImage::Format_ARGB32);
+            damga.fill(QColor(200, 0, 0, 255));
+            for (int y = 0; y < damga.height(); ++y)       // sol yarı saydam
+                for (int x = 0; x < damga.width() / 2; ++x)
+                    damga.setPixelColor(x, y, QColor(0, 0, 0, 0));
+            int dmg = annots::addStamp(a, 2, QRectF(100, 100, 150, 50), damga, QStringLiteral("ONAYLANDI"), st);
+            int deg = annots::addReplace(a, 0, {b}, QStringLiteral("Yeni başlık"), st);
+            QFile ek(tmp.filePath("ek.txt"));
+            ek.open(QIODevice::WriteOnly);
+            ek.write("ek dosya içeriği");
+            ek.close();
+            int ekId = annots::addFileAttachment(a, 2, QPointF(300, 300), tmp.filePath("ek.txt"), st);
+            for (int id : {notId, daktilo, cagri, kutu, elips, ok, mesafe, cokgen, kalem, dmg, deg, ekId})
+                KONTROL(id > 0);
+
+            QList<AnnotInfo> hepsi = annots::listAll(a);
+            KONTROL(hepsi.size() == 14);   // değiştir = üstü çizili + düzeltme işareti
+            AnnotInfo bi;
+            KONTROL(annots::find(a, 0, notId, bi) && bi.contents == QStringLiteral("Yapışkan not ğüşı") && bi.author == QStringLiteral("Test Yazarı"));
+            KONTROL(annots::find(a, 0, daktilo, bi) && bi.intent == QStringLiteral("FreeTextTypeWriter") && qRound(bi.fontSize) == 14);
+            KONTROL(annotTypeName(bi.subtype, bi.intent) == QStringLiteral("Daktilo"));
+            KONTROL(annots::find(a, 1, mesafe, bi) && bi.contents == QStringLiteral("14,11 m"));
+            KONTROL(annots::hitTest(a, 0, QPointF(160, 640)) == kutu);
+            KONTROL(annots::hitTest(a, 1, QPointF(125, 85)) == ok);
+            KONTROL(annots::hitTest(a, 1, QPointF(300, 30)) == 0);
+            KONTROL(annots::hitTestPath(a, 1, {QPointF(0, 0), QPointF(100, 450)}).contains(kalem));
+
+            // taşı ve boyutlandır
+            annots::find(a, 0, kutu, bi);
+            QRectF eski = bi.rect;
+            annots::transform(a, 0, kutu, eski, eski.translated(50, 20));
+            annots::find(a, 0, kutu, bi);
+            KONTROL(qAbs(bi.rect.left() - eski.left() - 50) < 1 && qAbs(bi.rect.top() - eski.top() - 20) < 1);
+            annots::find(a, 1, kalem, bi);
+            eski = bi.rect;
+            annots::transform(a, 1, kalem, eski, QRectF(eski.topLeft(), eski.size() * 2));
+            annots::find(a, 1, kalem, bi);
+            KONTROL(bi.rect.width() > eski.width() * 1.7);
+            a.undo();
+            annots::find(a, 1, kalem, bi);
+            KONTROL(qAbs(bi.rect.width() - eski.width()) < 1);
+
+            // özellikler
+            annots::find(a, 0, kutu, bi);
+            bi.contents = QStringLiteral("güncellendi");
+            bi.color = QColor(0, 0, 255);
+            bi.opacity = 0.5;
+            annots::setProperties(a, 0, kutu, bi);
+            annots::find(a, 0, kutu, bi);
+            KONTROL(bi.contents == QStringLiteral("güncellendi") && bi.color.blue() > 250 && qAbs(bi.opacity - 0.5) < 0.01);
+
+            // dosya eki
+            QString ekAdi;
+            KONTROL(annots::attachmentData(a, 2, ekId, &ekAdi) == QByteArray("ek dosya içeriği") && ekAdi == QStringLiteral("ek.txt"));
+
+            // bağlantılar
+            annots::addLink(a, 0, QRectF(60, 700, 100, 20), QStringLiteral("#page=3"));
+            annots::addLink(a, 0, QRectF(60, 730, 100, 20), QStringLiteral("https://example.com"));
+            LinkInfo li;
+            KONTROL(a.linkAt(0, QPointF(80, 710), li) && li.page == 2);
+            KONTROL(a.linkAt(0, QPointF(80, 740), li) && li.uri == QStringLiteral("https://example.com"));
+            KONTROL(annots::removeWebLinks(a) == 1);
+            KONTROL(annots::removeLinkAt(a, 0, QPointF(80, 710)));
+            KONTROL(a.links(0).isEmpty());
+
+            // kaydet ve yeniden aç: kimlikler korunmalı
+            a.save(tmp.filePath("yorumlu.pdf"));
+            Document r;
+            r.open(tmp.filePath("yorumlu.pdf"));
+            KONTROL(annots::listAll(r).size() == 14);
+            KONTROL(annots::find(r, 0, notId, bi) && bi.contents == QStringLiteral("Yapışkan not ğüşı"));
+
+            // XFDF gidiş-dönüş
+            QByteArray xfdf = annots::exportXfdf(r, QStringLiteral("yorumlu.pdf"));
+            KONTROL(xfdf.contains("<highlight") && xfdf.contains("<ink") && xfdf.contains("Şişli"));
+            KONTROL(annots::removeAll(r) == 14);
+            KONTROL(annots::listAll(r).isEmpty());
+            int iceri = annots::importXfdf(r, xfdf);
+            KONTROL(iceri == 13);    // dosya eki XFDF'e aktarılmaz
+            QList<AnnotInfo> geri = annots::listAll(r);
+            int vurguSay = 0;
+            for (const AnnotInfo &g : geri)
+                if (g.subtype == QLatin1String("Highlight") && g.contents == QStringLiteral("önemli"))
+                    ++vurguSay;
+            KONTROL(vurguSay == 1);
+            KONTROL(xfdf.contains("<imagedata>") && xfdf.contains("caption=\"yes\""));
+            QImage damgaSonra = r.render(2, 1.0, true, false, QRectF(100, 100, 150, 50));
+            KONTROL(damgaSonra.pixelColor(110, 25).red() > 150 && damgaSonra.pixelColor(110, 25).green() < 100);
+            KONTROL(damgaSonra.pixelColor(30, 25).green() > 230);   // saydam kısım beyaz sayfa olarak görünür
+
+            // düzleştir: açıklamalar sayfa içeriğine işlenir
+            annots::flatten(r);
+            KONTROL(annots::listAll(r).isEmpty());
+            // Türkçe karakterler görünüm akışına doğru yazılmış olmalı
+            KONTROL(r.pageText(0).contains(QStringLiteral("Şişli ğüı İĞ")));
+            r.undo();
+            KONTROL(annots::listAll(r).size() == 13);
+            (void)vurgu;
+        }
 
         Document y;
         y.createNew(2);

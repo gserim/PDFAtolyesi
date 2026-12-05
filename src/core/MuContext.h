@@ -31,7 +31,7 @@ fz_context *cloneContext();
 template <class F>
 void muCall(fz_context *c, F &&f)
 {
-    bool hata = false;
+    volatile bool hata = false;
     char mesaj[512] = {0};
     fz_try(c) {
         f();

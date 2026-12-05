@@ -98,6 +98,9 @@ public:
                   const QRectF &clip = QRectF()) const;
     QString pageText(int page) const;
     QString textInRect(int page, const QRectF &rect) const;
+    // Okuma sırasına göre a noktasından b noktasına metin seçimi (kelime işlemcideki gibi)
+    QList<QRectF> selectionQuads(int page, QPointF a, QPointF b) const;
+    QString selectionText(int page, QPointF a, QPointF b) const;
     QList<QRectF> search(int page, const QString &needle) const;
     QList<SearchHit> searchAll(const QString &needle) const;
 
@@ -118,7 +121,7 @@ public:
     fz_document *fz() const { return m_doc; }
     pdf_document *pdf() const { return m_pdf; }
     void requirePdf() const;
-    void bump() { ++m_revision; m_sizeCache.clear(); }
+    void bump();
 
 private:
     void close();
@@ -136,6 +139,11 @@ private:
     bool m_modified = false;
     quint64 m_revision = 1;
     mutable std::vector<QSizeF> m_sizeCache;
+    // metin seçimi için son sayfanın yapılandırılmış metni (sürükleme sırasında tekrar tekrar kullanılır)
+    fz_stext_page *stext(int page) const;
+    mutable fz_stext_page *m_stext = nullptr;
+    mutable int m_stextPage = -1;
+    mutable quint64 m_stextRevision = 0;
 };
 
 // QString <-> UTF-8 yardımcıları

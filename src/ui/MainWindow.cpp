@@ -136,6 +136,13 @@ MainWindow::MainWindow()
     addDockWidget(Qt::LeftDockWidgetArea, m_dockBookmarks);
     tabifyDockWidget(m_dockThumbs, m_dockBookmarks);
     m_dockThumbs->raise();
+    m_comments = new CommentsPanel;
+    m_dockComments = new QDockWidget(tr("Yorumlar"), this);
+    m_dockComments->setObjectName(QStringLiteral("dock_yorumlar"));
+    m_dockComments->setWidget(m_comments);
+    m_dockComments->setMinimumWidth(260);
+    addDockWidget(Qt::RightDockWidgetArea, m_dockComments);
+    m_dockComments->hide();
     m_dockThumbs->toggleViewAction()->setIcon(icon(QStringLiteral("copy")));
     m_dockBookmarks->toggleViewAction()->setIcon(icon(QStringLiteral("bookmark")));
 
@@ -185,6 +192,7 @@ DocumentTab *MainWindow::addDocumentTab(DocumentTab *t)
     connect(t, &DocumentTab::status, this, &MainWindow::showStatus);
     connect(t->view(), &PageView::zoomChanged, this, [this] { updateState(); });
     t->selectedPages = [this] { return selectedPages(); };
+    connectCommentTab(t);
     QString varsayilan = m_settings.value(QStringLiteral("varsayilan_duzen")).toString();
     if (varsayilan == QLatin1String("tek"))
         t->view()->setLayout(PageView::Layout::Single);
@@ -206,7 +214,7 @@ void MainWindow::onTabChanged()
     for (QAction *x : m_docActions)
         x->setEnabled(t != nullptr);
     // Başlangıç sekmesinde yan panelleri gizle
-    QList<QDockWidget *> docklar = {m_dockThumbs, m_dockBookmarks};
+    QList<QDockWidget *> docklar = {m_dockThumbs, m_dockBookmarks, m_dockComments};
     if (!t && !m_docksHidden) {
         m_dockState.clear();
         for (auto *d : docklar) {
@@ -221,6 +229,7 @@ void MainWindow::onTabChanged()
     }
     m_thumbs->setTab(t);
     m_bookmarks->setTab(t);
+    m_comments->setTab(t);
     if (t) {
         PageView *v = t->view();
         a(QStringLiteral("koyu_sayfa"))->setChecked(v->invert());
@@ -245,6 +254,8 @@ void MainWindow::onDocumentChanged(DocumentTab *t)
     if (t == tab()) {
         m_thumbs->refresh();
         m_bookmarks->refresh();
+        m_comments->refresh();
+        syncFormatWidgets();
         updateState();
     }
 }

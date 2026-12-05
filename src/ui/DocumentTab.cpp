@@ -3,12 +3,22 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QInputDialog>
+#include <QLineF>
+#include <QLocale>
+#include <QMenu>
+#include <QSaveFile>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <cmath>
 
+#include "ui/AnnotDialogs.h"
 #include "ui/Dialogs.h"
+#include "ui/Icons.h"
 
 namespace pa::ui {
 
@@ -24,6 +34,64 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     });
     connect(m_view, &PageView::rectSelected, this, &DocumentTab::onRect);
     connect(m_view, &PageView::clicked, this, &DocumentTab::onClick);
+    connect(m_view, &PageView::textSelected, this, &DocumentTab::onTextSelected);
+    connect(m_view, &PageView::lineDrawn, this, &DocumentTab::onLine);
+    connect(m_view, &PageView::freehandDrawn, this, &DocumentTab::onFreehand);
+    connect(m_view, &PageView::polyDrawn, this, &DocumentTab::onPoly);
+    connect(m_view, &PageView::contextMenuAt, this, &DocumentTab::onContextMenu);
+    connect(m_view, &PageView::annotActivated, this, &DocumentTab::editAnnot);
+    connect(m_view, &PageView::deleteRequested, this, &DocumentTab::deleteSelectedAnnot);
+    connect(m_view, &PageView::escapePressed, this, &DocumentTab::escapePressed);
+    connect(m_view, &PageView::selectionChanged, this, &DocumentTab::annotSelectionChanged);
+    connect(m_view, &PageView::annotTransformed, this, [this](int page, int id, QRectF eski, QRectF yeni) {
+        run([&] { annots::transform(*m_doc, page, id, eski, yeni); });
+    });
+
+    // görüntüleyicinin yorum seçimi için kancalar
+    m_view->annotAt = [this](int page, QPointF pos) {
+        try {
+            return annots::hitTest(*m_doc, page, pos, 3.0 / qMax(0.25, m_view->zoom()));
+        } catch (const std::exception &) {
+            return 0;
+        }
+    };
+    m_view->annotBounds = [this](int page, int id) {
+        AnnotInfo i;
+        try {
+            if (annots::find(*m_doc, page, id, i))
+                return i.rect;
+        } catch (const std::exception &) {
+        }
+        return QRectF();
+    };
+    m_view->annotResizable = [this](int page, int id) {
+        AnnotInfo i;
+        try {
+            return annots::find(*m_doc, page, id, i) && i.resizable;
+        } catch (const std::exception &) {
+            return false;
+        }
+    };
+    m_view->tooltipAt = [this](int page, QPointF pos) -> QString {
+        try {
+            if (int id = annots::hitTest(*m_doc, page, pos)) {
+                AnnotInfo i;
+                if (annots::find(*m_doc, page, id, i)) {
+                    QString t = QStringLiteral("<b>%1</b>").arg(annotTypeName(i.subtype, i.intent).toHtmlEscaped());
+                    if (!i.author.isEmpty())
+                        t += QStringLiteral(" — ") + i.author.toHtmlEscaped();
+                    if (!i.contents.isEmpty())
+                        t += QStringLiteral("<br>") + i.contents.left(400).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+                    return t;
+                }
+            }
+            LinkInfo l;
+            if (m_view->tool() == Tool::Hand && m_doc->linkAt(page, pos, l))
+                return l.uri.isEmpty() ? tr("Sayfa %1'e git").arg(l.page + 1) : l.uri.toHtmlEscaped();
+        } catch (const std::exception &) {
+        }
+        return {};
+    };
 }
 
 bool DocumentTab::open(const QString &path)
@@ -175,12 +243,209 @@ void DocumentTab::historyForward()
 
 // ---------------------------------------------------------------- araçlar
 
+// ---------------------------------------------------------------- yorum araçları
+
+void DocumentTab::setAnnotTool(AnnotTool t)
+{
+    m_annotTool = t;
+    if (t == AnnotTool::None)
+        return;
+    Tool hareket = Tool::Rect;
+    Preview on = Preview::Box;
+    switch (t) {
+    case AnnotTool::Note: case AnnotTool::Caret: case AnnotTool::FileAttach:
+        hareket = Tool::Click; break;
+    case AnnotTool::Typewriter: case AnnotTool::TextBox: case AnnotTool::Stamp: case AnnotTool::Signature:
+    case AnnotTool::Rectangle: case AnnotTool::Cloud: case AnnotTool::Link:
+        hareket = Tool::Rect; break;
+    case AnnotTool::AreaHighlight:
+        hareket = Tool::Rect; on = Preview::Highlight; break;
+    case AnnotTool::Ellipse:
+        hareket = Tool::Rect; on = Preview::Ellipse; break;
+    case AnnotTool::Highlight: case AnnotTool::Underline: case AnnotTool::StrikeOut: case AnnotTool::Squiggly:
+    case AnnotTool::Replace:
+        hareket = Tool::TextSelect; break;
+    case AnnotTool::FreeHighlight: case AnnotTool::Pen: case AnnotTool::Eraser:
+        hareket = Tool::Freehand; break;
+    case AnnotTool::Line: case AnnotTool::Distance: case AnnotTool::Callout:
+        hareket = Tool::Line; on = Preview::Line; break;
+    case AnnotTool::Arrow:
+        hareket = Tool::Line; on = Preview::Arrow; break;
+    case AnnotTool::Polygon: case AnnotTool::Polyline: case AnnotTool::Perimeter: case AnnotTool::Area:
+        hareket = Tool::Poly; break;
+    case AnnotTool::None:
+        break;
+    }
+    m_view->setTool(hareket);
+    m_view->setPreview(on);
+    m_mode = Mode::Normal;
+}
+
+AnnotStyle DocumentTab::style(AnnotTool t) const
+{
+    return styleFor ? styleFor(t) : AnnotStyle();
+}
+
+void DocumentTab::created(int page, int id, const QString &message)
+{
+    m_lastPage2 = page;
+    m_lastId = id;
+    if (!message.isEmpty())
+        emit status(message, 6000);
+}
+
+QRectF DocumentTab::fitOnPage(int page, QRectF r) const
+{
+    const QSizeF s = m_doc->pageSize(page);
+    if (r.right() > s.width()) r.moveRight(s.width() - 4);
+    if (r.bottom() > s.height()) r.moveBottom(s.height() - 4);
+    if (r.left() < 0) r.moveLeft(4);
+    if (r.top() < 0) r.moveTop(4);
+    return r;
+}
+
+namespace {
+// Helvetica'ya yakın ölçülerle metin kutusunun boyutunu tahmin eder (punto).
+QSizeF metinBoyutu(const QString &text, double size)
+{
+    QFont f(QStringLiteral("Helvetica"));
+    f.setStyleHint(QFont::SansSerif);
+    f.setPixelSize(qMax(1, qRound(size * 10)));
+    QFontMetricsF fm(f);
+    double w = 0;
+    const QStringList satirlar = text.split(QLatin1Char('\n'));
+    for (const QString &s : satirlar)
+        w = qMax(w, fm.horizontalAdvance(s) / 10.0);
+    return QSizeF(w + size * 0.8 + 6, satirlar.size() * size * 1.22 + 6);
+}
+
+double cokgenAlani(const QList<QPointF> &p)
+{
+    double a = 0;
+    for (int i = 0; i < p.size(); ++i) {
+        const QPointF &x = p[i], &y = p[(i + 1) % p.size()];
+        a += x.x() * y.y() - y.x() * x.y();
+    }
+    return std::abs(a) / 2;
+}
+
+double yolUzunlugu(const QList<QPointF> &p, bool kapali)
+{
+    double l = 0;
+    for (int i = 1; i < p.size(); ++i)
+        l += QLineF(p[i - 1], p[i]).length();
+    if (kapali && p.size() > 2)
+        l += QLineF(p.last(), p.first()).length();
+    return l;
+}
+
+QList<QPointF> sadelestir(const QList<QPointF> &p, double esik)
+{
+    QList<QPointF> l;
+    for (const QPointF &q : p)
+        if (l.isEmpty() || QLineF(l.last(), q).length() >= esik)
+            l.append(q);
+    if (!p.isEmpty() && (l.isEmpty() || l.last() != p.last()))
+        l.append(p.last());
+    return l;
+}
+} // namespace
+
+void DocumentTab::typeText(int page, QRectF box, bool border, bool clicked)
+{
+    bool ok = false;
+    const QString metin = askText(this, border ? tr("Metin Kutusu") : tr("Daktilo"), tr("Metin:"), QString(), true, &ok);
+    if (!ok || metin.trimmed().isEmpty())
+        return;
+    AnnotStyle st = style(border ? AnnotTool::TextBox : AnnotTool::Typewriter);
+    if (clicked) {
+        const QSizeF b = metinBoyutu(metin, st.fontSize > 0 ? st.fontSize : 12);
+        box = QRectF(box.topLeft(), border ? QSizeF(qMax(b.width() + 8, 120.0), b.height() + 8) : b);
+        box = fitOnPage(page, box);
+    }
+    int id = 0;
+    run([&] { id = annots::addFreeText(*m_doc, page, box, metin, st, border); });
+    created(page, id);
+}
+
+void DocumentTab::placeImage(int page, QRectF area, bool clicked)
+{
+    QString ad;
+    QImage img;
+    if (m_annotTool == AnnotTool::Signature) {
+        img = currentSignature ? currentSignature() : QImage();
+        ad = tr("İmza");
+    } else {
+        img = currentStamp ? currentStamp(&ad) : QImage();
+    }
+    if (img.isNull())
+        return;
+    const double oran = double(img.height()) / qMax(1, img.width());
+    QRectF kutu;
+    if (clicked || area.width() < 8) {
+        const double w = m_annotTool == AnnotTool::Signature ? 150 : 160;
+        kutu = QRectF(area.topLeft() - QPointF(w / 2, w * oran / 2), QSizeF(w, w * oran));
+    } else {
+        // çizilen alana en-boy oranını koruyarak sığdır
+        double w = area.width(), h = w * oran;
+        if (h > area.height()) {
+            h = area.height();
+            w = h / oran;
+        }
+        kutu = QRectF(area.topLeft(), QSizeF(w, h));
+    }
+    kutu = fitOnPage(page, kutu);
+    AnnotStyle st = style(m_annotTool);
+    int id = 0;
+    run([&] { id = annots::addStamp(*m_doc, page, kutu, img, ad, st); });
+    created(page, id);
+}
+
 void DocumentTab::onRect(Tool tool, int page, QRectF rect)
 {
-    if (tool == Tool::TextSelect) {
+    if (m_annotTool != AnnotTool::None) {
+        const AnnotStyle st = style(m_annotTool);
+        int id = 0;
+        switch (m_annotTool) {
+        case AnnotTool::Typewriter: typeText(page, rect, false, false); break;
+        case AnnotTool::TextBox: typeText(page, rect, true, false); break;
+        case AnnotTool::Stamp: case AnnotTool::Signature: placeImage(page, rect, false); break;
+        case AnnotTool::AreaHighlight:
+            run([&] { id = annots::addTextMarkup(*m_doc, page, "Highlight", {rect}, st); });
+            created(page, id);
+            break;
+        case AnnotTool::Rectangle: case AnnotTool::Ellipse: case AnnotTool::Cloud:
+            run([&] { id = annots::addShape(*m_doc, page, m_annotTool == AnnotTool::Ellipse, rect, st, m_annotTool == AnnotTool::Cloud); });
+            created(page, id);
+            break;
+        case AnnotTool::Link: {
+            QString hedef;
+            if (askLinkTarget(this, m_doc->pageCount(), page, hedef))
+                run([&] { annots::addLink(*m_doc, page, rect, hedef); }, tr("Bağlantı eklendi."));
+            break;
+        }
+        default:
+            break;
+        }
+        return;
+    }
+    if (tool == Tool::Snapshot) {
+        try {
+            QImage img = m_doc->render(page, 200.0 / 72.0, m_view->showAnnotations(), false, rect);
+            QApplication::clipboard()->setImage(img);
+            emit status(tr("Anlık görüntü panoya kopyalandı (%1×%2 piksel).").arg(img.width()).arg(img.height()), 4000);
+        } catch (const std::exception &e) {
+            warn(this, QString::fromUtf8(e.what()));
+        }
+    }
+}
+
+void DocumentTab::onTextSelected(int page, QPointF a, QPointF b)
+{
+    if (m_annotTool == AnnotTool::None) {
         QString metin;
         try {
-            metin = m_doc->textInRect(page, rect);
+            metin = m_doc->selectionText(page, a, b);
         } catch (const std::exception &) {
         }
         if (m_mode == Mode::BookmarkFromText) {
@@ -198,19 +463,196 @@ void DocumentTab::onRect(Tool tool, int page, QRectF rect)
             QApplication::clipboard()->setText(metin);
             emit status(tr("%1 karakter panoya kopyalandı.").arg(metin.size()), 4000);
         }
-    } else if (tool == Tool::Snapshot) {
+        return;
+    }
+    QList<QRectF> dortgenler;
+    try {
+        dortgenler = m_doc->selectionQuads(page, a, b);
+    } catch (const std::exception &) {
+    }
+    if (dortgenler.isEmpty()) {
+        emit status(tr("Bu alanda seçilebilir metin yok. Taranmış sayfalarda 'Alanı Vurgula' aracını kullanın."), 6000);
+        return;
+    }
+    const AnnotStyle st = style(m_annotTool);
+    int id = 0;
+    const char *tur = nullptr;
+    switch (m_annotTool) {
+    case AnnotTool::Highlight: tur = "Highlight"; break;
+    case AnnotTool::Underline: tur = "Underline"; break;
+    case AnnotTool::StrikeOut: tur = "StrikeOut"; break;
+    case AnnotTool::Squiggly: tur = "Squiggly"; break;
+    case AnnotTool::Replace: {
+        bool ok = false;
+        const QString eski = m_doc->selectionText(page, a, b).simplified();
+        const QString yeni = askText(this, tr("Metni Değiştir"), tr("“%1” yerine:").arg(eski.left(60)), QString(), false, &ok);
+        if (!ok)
+            return;
+        run([&] { id = annots::addReplace(*m_doc, page, dortgenler, yeni, st); });
+        created(page, id);
+        return;
+    }
+    default:
+        return;
+    }
+    run([&] { id = annots::addTextMarkup(*m_doc, page, tur, dortgenler, st); });
+    created(page, id);
+}
+
+void DocumentTab::onLine(int page, QPointF a, QPointF b)
+{
+    const AnnotStyle st = style(m_annotTool);
+    int id = 0;
+    switch (m_annotTool) {
+    case AnnotTool::Line: case AnnotTool::Arrow:
+        run([&] { id = annots::addLine(*m_doc, page, a, b, st, m_annotTool == AnnotTool::Arrow); });
+        created(page, id);
+        break;
+    case AnnotTool::Distance: {
+        const MeasureScale olcek = measureScale ? measureScale() : MeasureScale();
+        const QString deger = olcek.lengthText(QLineF(a, b).length());
+        run([&] { id = annots::addLine(*m_doc, page, a, b, st, false, deger, true); });
+        created(page, id, tr("Mesafe: %1").arg(deger));
+        break;
+    }
+    case AnnotTool::Callout: {
+        bool ok = false;
+        const QString metin = askText(this, tr("Çağrı"), tr("Metin:"), QString(), true, &ok);
+        if (!ok || metin.trimmed().isEmpty())
+            return;
+        const QSizeF bs = metinBoyutu(metin, st.fontSize > 0 ? st.fontSize : 12);
+        const QSizeF s(qMax(bs.width() + 8, 110.0), bs.height() + 8);
+        // kutu, sürüklemenin bittiği yere; ok ucu başlangıç noktasında
+        QRectF kutu(b.x() >= a.x() ? b : QPointF(b.x() - s.width(), b.y()), s);
+        kutu.moveTop(b.y() - s.height() / 2);
+        kutu = fitOnPage(page, kutu);
+        run([&] { id = annots::addFreeText(*m_doc, page, kutu, metin, st, true, &a); });
+        created(page, id);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void DocumentTab::onFreehand(int page, const QList<QPointF> &pts)
+{
+    if (m_annotTool == AnnotTool::Eraser) {
+        QList<int> ids;
         try {
-            QImage img = m_doc->render(page, 200.0 / 72.0, m_view->showAnnotations(), false, rect);
-            QApplication::clipboard()->setImage(img);
-            emit status(tr("Anlık görüntü panoya kopyalandı (%1×%2 piksel).").arg(img.width()).arg(img.height()), 4000);
-        } catch (const std::exception &e) {
-            warn(this, QString::fromUtf8(e.what()));
+            ids = annots::hitTestPath(*m_doc, page, pts, 2.0);
+        } catch (const std::exception &) {
         }
+        if (!ids.isEmpty())
+            run([&] { annots::removeMany(*m_doc, page, ids); }, tr("%1 yorum silindi.").arg(ids.size()));
+        return;
+    }
+    if (m_annotTool != AnnotTool::Pen && m_annotTool != AnnotTool::FreeHighlight)
+        return;
+    const AnnotStyle st = style(m_annotTool);
+    const QList<QPointF> sade = sadelestir(pts, 0.8 / qMax(0.25, m_view->zoom()));
+    int id = 0;
+    run([&] { id = annots::addInk(*m_doc, page, {sade}, st); });
+    created(page, id);
+}
+
+void DocumentTab::onPoly(int page, const QList<QPointF> &pts)
+{
+    const AnnotStyle st = style(m_annotTool);
+    const MeasureScale olcek = measureScale ? measureScale() : MeasureScale();
+    int id = 0;
+    switch (m_annotTool) {
+    case AnnotTool::Polygon: case AnnotTool::Polyline:
+        if (m_annotTool == AnnotTool::Polygon && pts.size() < 3) {
+            emit status(tr("Çokgen için en az üç nokta gerekli."), 4000);
+            return;
+        }
+        run([&] { id = annots::addPolygon(*m_doc, page, pts, m_annotTool == AnnotTool::Polygon, st); });
+        created(page, id);
+        break;
+    case AnnotTool::Perimeter: case AnnotTool::Area: {
+        const bool alan = m_annotTool == AnnotTool::Area;
+        if (alan && pts.size() < 3) {
+            emit status(tr("Alan ölçümü için en az üç nokta gerekli."), 4000);
+            return;
+        }
+        const QString deger = alan ? olcek.areaText(cokgenAlani(pts)) : olcek.lengthText(yolUzunlugu(pts, false));
+        // Ölçüm şekli + sayfada görünen değer etiketi tek geri alma adımı olsun
+        run([&] {
+            m_doc->edit(alan ? "Alan ölçümü" : "Çevre ölçümü", [&] {
+                id = annots::addPolygon(*m_doc, page, pts, alan, st, false, deger,
+                                        alan ? QStringLiteral("PolygonDimension") : QStringLiteral("PolyLineDimension"));
+                QPointF yer = pts.last();
+                if (alan) {
+                    yer = QPointF(0, 0);
+                    for (const QPointF &q : pts) yer += q;
+                    yer /= pts.size();
+                }
+                AnnotStyle et = st;
+                et.fontSize = 10;
+                et.opacity = 1;
+                const QSizeF b = metinBoyutu(deger, et.fontSize);
+                QRectF kutu(yer - QPointF(alan ? b.width() / 2 : -4, b.height() / 2), b);
+                annots::addFreeText(*m_doc, page, fitOnPage(page, kutu), deger, et, false);
+            });
+        });
+        created(page, id, (alan ? tr("Alan: %1") : tr("Çevre uzunluğu: %1")).arg(deger));
+        break;
+    }
+    default:
+        break;
     }
 }
 
 void DocumentTab::onClick(int page, QPointF pos, Qt::KeyboardModifiers)
 {
+    if (m_annotTool != AnnotTool::None) {
+        const AnnotStyle st = style(m_annotTool);
+        int id = 0;
+        bool ok = false;
+        switch (m_annotTool) {
+        case AnnotTool::Note: {
+            const QString metin = askText(this, tr("Yapışkan Not"), tr("Not:"), QString(), true, &ok);
+            if (!ok)
+                return;
+            run([&] { id = annots::addNote(*m_doc, page, pos - QPointF(10, 10), metin, st); });
+            created(page, id);
+            break;
+        }
+        case AnnotTool::Caret: {
+            const QString metin = askText(this, tr("Metin Ekle"), tr("Eklenecek metin:"), QString(), false, &ok);
+            if (!ok)
+                return;
+            run([&] { id = annots::addCaret(*m_doc, page, pos, metin, st); });
+            created(page, id);
+            break;
+        }
+        case AnnotTool::FileAttach: {
+            const QString yol = QFileDialog::getOpenFileName(this, tr("Eklenecek dosya"));
+            if (yol.isEmpty())
+                return;
+            run([&] { id = annots::addFileAttachment(*m_doc, page, pos - QPointF(9, 11), yol, st); });
+            created(page, id, tr("Dosya eklendi: %1").arg(QFileInfo(yol).fileName()));
+            break;
+        }
+        case AnnotTool::Typewriter: typeText(page, QRectF(pos - QPointF(2, 8), QSizeF()), false, true); break;
+        case AnnotTool::TextBox: typeText(page, QRectF(pos, QSizeF()), true, true); break;
+        case AnnotTool::Stamp: case AnnotTool::Signature: placeImage(page, QRectF(pos, QSizeF()), true); break;
+        case AnnotTool::Eraser: {
+            int hedef = 0;
+            try {
+                hedef = annots::hitTest(*m_doc, page, pos, 3);
+            } catch (const std::exception &) {
+            }
+            if (hedef)
+                run([&] { annots::remove(*m_doc, page, hedef); }, tr("Yorum silindi."));
+            break;
+        }
+        default:
+            break;
+        }
+        return;
+    }
     if (m_view->tool() != Tool::Hand)
         return;
     LinkInfo l;
@@ -226,6 +668,161 @@ void DocumentTab::onClick(int page, QPointF pos, Qt::KeyboardModifiers)
     } else if (l.page >= 0) {
         goTo(l.page);
     }
+}
+
+// ---------------------------------------------------------------- seçili yorum
+
+void DocumentTab::selectAnnot(int page, int id)
+{
+    AnnotInfo i;
+    try {
+        if (!annots::find(*m_doc, page, id, i))
+            return;
+    } catch (const std::exception &) {
+        return;
+    }
+    goTo(page, i.rect.topLeft() - QPointF(30, 60));
+    m_view->setSelection(page, id);
+    m_view->setFocus();
+    emit annotSelectionChanged(page, id);
+}
+
+void DocumentTab::editAnnot(int page, int id)
+{
+    AnnotInfo i;
+    try {
+        if (!annots::find(*m_doc, page, id, i))
+            return;
+    } catch (const std::exception &) {
+        return;
+    }
+    if (editAnnotProperties(this, i))
+        run([&] { annots::setProperties(*m_doc, page, id, i); });
+}
+
+void DocumentTab::deleteSelectedAnnot()
+{
+    const int page = m_view->selectedPage(), id = m_view->selectedId();
+    if (!id)
+        return;
+    m_view->clearSelection();
+    run([&] { annots::remove(*m_doc, page, id); }, tr("Yorum silindi."));
+}
+
+void DocumentTab::saveAttachment(int page, int id)
+{
+    QString ad;
+    QByteArray veri;
+    try {
+        veri = annots::attachmentData(*m_doc, page, id, &ad);
+    } catch (const std::exception &e) {
+        warn(this, QString::fromUtf8(e.what()));
+        return;
+    }
+    const QString yol = QFileDialog::getSaveFileName(this, tr("Eki kaydet"), QDir::home().filePath(ad));
+    if (yol.isEmpty())
+        return;
+    QSaveFile f(yol);
+    if (!f.open(QIODevice::WriteOnly) || f.write(veri) != veri.size() || !f.commit()) {
+        warn(this, tr("Dosya yazılamadı."));
+        return;
+    }
+    emit status(tr("Ek kaydedildi: %1").arg(QDir::toNativeSeparators(yol)), 5000);
+}
+
+void DocumentTab::stepAnnot(int delta)
+{
+    QList<AnnotInfo> hepsi;
+    try {
+        hepsi = annots::listAll(*m_doc);
+    } catch (const std::exception &) {
+        return;
+    }
+    if (hepsi.isEmpty()) {
+        emit status(tr("Bu belgede yorum yok."), 3000);
+        return;
+    }
+    int simdiki = -1;
+    for (int i = 0; i < hepsi.size(); ++i)
+        if (hepsi[i].page == m_view->selectedPage() && hepsi[i].id == m_view->selectedId())
+            simdiki = i;
+    int hedef;
+    if (simdiki < 0) {
+        // seçim yoksa bulunulan sayfadan başla
+        const int sayfa = currentPage();
+        hedef = delta > 0 ? 0 : int(hepsi.size()) - 1;
+        if (delta > 0) {
+            for (int i = 0; i < hepsi.size(); ++i)
+                if (hepsi[i].page >= sayfa) {
+                    hedef = i;
+                    break;
+                }
+        } else {
+            for (int i = int(hepsi.size()) - 1; i >= 0; --i)
+                if (hepsi[i].page <= sayfa) {
+                    hedef = i;
+                    break;
+                }
+        }
+    } else {
+        hedef = (simdiki + delta + int(hepsi.size())) % int(hepsi.size());
+    }
+    selectAnnot(hepsi[hedef].page, hepsi[hedef].id);
+    emit status(tr("Yorum %1 / %2").arg(hedef + 1).arg(hepsi.size()), 3000);
+}
+
+void DocumentTab::onContextMenu(int page, QPointF pos, QPoint global)
+{
+    QMenu m(this);
+    int id = 0;
+    AnnotInfo bilgi;
+    LinkInfo bag;
+    bool bagVar = false;
+    try {
+        id = annots::hitTest(*m_doc, page, pos);
+        if (id)
+            annots::find(*m_doc, page, id, bilgi);
+        bagVar = m_doc->linkAt(page, pos, bag);
+    } catch (const std::exception &) {
+    }
+    if (id) {
+        m.addSection(annotTypeName(bilgi.subtype, bilgi.intent));
+        m.addAction(icon(QStringLiteral("sliders-h")), tr("Özellikler…"), this, [=, this] { editAnnot(page, id); });
+        if (!bilgi.contents.isEmpty())
+            m.addAction(icon(QStringLiteral("copy")), tr("Metni Kopyala"), this,
+                        [=] { QApplication::clipboard()->setText(bilgi.contents); });
+        if (bilgi.hasFile)
+            m.addAction(icon(QStringLiteral("save")), tr("Eki Kaydet…"), this, [=, this] { saveAttachment(page, id); });
+        m.addAction(icon(QStringLiteral("trash-alt")), tr("Sil"), this, [=, this] {
+            m_view->clearSelection();
+            run([&] { annots::remove(*m_doc, page, id); }, tr("Yorum silindi."));
+        });
+        m.addSeparator();
+    }
+    if (bagVar) {
+        m.addSection(tr("Bağlantı"));
+        if (!bag.uri.isEmpty())
+            m.addAction(icon(QStringLiteral("copy")), tr("Adresi Kopyala"), this, [=] { QApplication::clipboard()->setText(bag.uri); });
+        m.addAction(icon(QStringLiteral("unlink")), tr("Bağlantıyı Sil"), this,
+                    [=, this] { run([&] { annots::removeLinkAt(*m_doc, page, pos); }, tr("Bağlantı silindi.")); });
+        m.addSeparator();
+    }
+    m.addAction(icon(QStringLiteral("sticky-note")), tr("Buraya Not Ekle"), this, [=, this] {
+        bool ok = false;
+        const QString metin = askText(this, tr("Yapışkan Not"), tr("Not:"), QString(), true, &ok);
+        if (!ok)
+            return;
+        int yeni = 0;
+        run([&] { yeni = annots::addNote(*m_doc, page, pos - QPointF(10, 10), metin, style(AnnotTool::Note)); });
+        created(page, yeni);
+    });
+    m.addAction(icon(QStringLiteral("keyboard")), tr("Buraya Yaz (Daktilo)"), this,
+                [=, this] { typeText(page, QRectF(pos - QPointF(2, 8), QSizeF()), false, true); });
+    m.addAction(icon(QStringLiteral("copy")), tr("Sayfa Metnini Kopyala"), this, [=, this] {
+        QApplication::clipboard()->setText(m_doc->pageText(page));
+        emit status(tr("Sayfa metni kopyalandı."), 3000);
+    });
+    m.exec(global);
 }
 
 } // namespace pa::ui

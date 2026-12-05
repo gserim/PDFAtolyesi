@@ -5,8 +5,11 @@
 #include <QSet>
 #include <QSettings>
 
+#include "core/Annotations.h"
+
 class QActionGroup;
 class QComboBox;
+class QDoubleSpinBox;
 class QDockWidget;
 class QLabel;
 class QLineEdit;
@@ -19,6 +22,8 @@ namespace pa::ui {
 
 class Backstage;
 class BookmarkPanel;
+class ColorButton;
+class CommentsPanel;
 class DocumentTab;
 class QuickBar;
 class Ribbon;
@@ -26,6 +31,7 @@ class RibbonPage;
 class StartPage;
 class ThumbnailPanel;
 enum class Tool;
+enum class AnnotTool;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -50,6 +56,8 @@ private:
     QAction *plan(const QString &id, const QString &text, const QString &iconName, int phase);
     QAction *toolAction(const QString &id, const QString &text, const QString &iconName, Tool tool,
                         const QString &hint, const QKeySequence &key = {});
+    QAction *annotToolAction(const QString &id, const QString &text, const QString &iconName, AnnotTool tool,
+                             const QString &hint, const QKeySequence &key = {});
     QAction *a(const QString &id) const;
     QMenu *menu(const QStringList &ids);
     void addToolsGroup(RibbonPage *p);
@@ -113,6 +121,27 @@ private:
     void showAbout();
     void registerFileAssociation();
 
+    // ---- yorumlar (MainWindowComments.cpp) ----
+    void buildCommentActions();
+    void buildFormatGroup(RibbonPage *p);
+    QMenu *stampMenu();
+    QMenu *signatureMenu();
+    AnnotStyle styleFor(AnnotTool t) const;
+    void setStyleFor(AnnotTool t, const AnnotStyle &st);
+    void syncFormatWidgets();
+    void applyFormat();
+    MeasureScale measureScale() const;
+    QImage currentStamp(QString *name);
+    QImage currentSignature(bool forceNew = false);
+    void connectCommentTab(DocumentTab *t);
+    void commentSummary();
+    void exportComments();
+    void importComments();
+    void flattenComments();
+    void deleteAllComments();
+    void pasteFromClipboard();
+    QString authorName() const;
+
     QSettings m_settings;
     QuickBar *m_quick = nullptr;
     Ribbon *m_ribbon = nullptr;
@@ -126,6 +155,23 @@ private:
     BookmarkPanel *m_bookmarks = nullptr;
     QDockWidget *m_dockThumbs = nullptr;
     QDockWidget *m_dockBookmarks = nullptr;
+    CommentsPanel *m_comments = nullptr;
+    QDockWidget *m_dockComments = nullptr;
+    // yorum araçları
+    int m_annotTool = 0;                       // AnnotTool değeri (0 = yok)
+    mutable QHash<int, AnnotStyle> m_styles;   // araç biçimleri (ayarlardan)
+    ColorButton *m_fmtColor = nullptr;
+    ColorButton *m_fmtFill = nullptr;
+    QDoubleSpinBox *m_fmtWidth = nullptr;
+    QSpinBox *m_fmtOpacity = nullptr;
+    QSpinBox *m_fmtFont = nullptr;
+    QLabel *m_fmtTarget = nullptr;
+    QWidget *m_fmtPanel = nullptr;
+    bool m_fmtSyncing = false;
+    QString m_stampText;
+    QColor m_stampColor;
+    QString m_stampImage;                      // özel resim damgası yolu
+    bool m_stampDated = false;
     QSpinBox *m_pageSpin = nullptr;
     QSpinBox *m_goSpin = nullptr;
     QLabel *m_pageTotal = nullptr;

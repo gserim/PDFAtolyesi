@@ -25,6 +25,7 @@ add_library(pdfcore STATIC
     src/core/Document.cpp
     src/core/PageOps.cpp
     src/core/Outline.cpp
+    src/core/Annotations.cpp
 )
 target_include_directories(pdfcore PUBLIC src)
 target_link_libraries(pdfcore PUBLIC Qt6::Core Qt6::Gui MuPDF::MuPDF)
@@ -42,8 +43,10 @@ set(UI_SOURCES
     src/ui/Panels.cpp
     src/ui/StartPage.cpp
     src/ui/Dialogs.cpp
+    src/ui/AnnotDialogs.cpp
     src/ui/MainWindow.cpp
     src/ui/MainWindowActions.cpp
+    src/ui/MainWindowComments.cpp
     resources/resources.qrc
 )
 if(WIN32)

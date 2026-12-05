@@ -20,6 +20,16 @@ void Document::close()
     m_doc = nullptr;
     m_pdf = nullptr;
     m_sizeCache.clear();
+    if (m_stext)
+        fz_drop_stext_page(ctx(), m_stext);
+    m_stext = nullptr;
+    m_stextPage = -1;
+}
+
+void Document::bump()
+{
+    ++m_revision;
+    m_sizeCache.clear();
 }
 
 void Document::requirePdf() const
@@ -627,6 +637,67 @@ QString Document::textInRect(int page, const QRectF &rect) const
     fz_drop_stext_page(c, st);
     fz_drop_page(c, p);
     return s.trimmed();
+}
+
+fz_stext_page *Document::stext(int page) const
+{
+    if (m_stext && m_stextPage == page && m_stextRevision == m_revision)
+        return m_stext;
+    fz_context *c = ctx();
+    if (m_stext)
+        fz_drop_stext_page(c, m_stext);
+    m_stext = nullptr;
+    fz_page *p = nullptr;
+    fz_stext_page *st = nullptr;
+    try {
+        muCall(c, [&] {
+            p = fz_load_page(c, m_doc, page);
+            st = fz_new_stext_page_from_page(c, p, nullptr);
+        });
+    } catch (...) {
+        fz_drop_page(c, p);
+        throw;
+    }
+    fz_drop_page(c, p);
+    m_stext = st;
+    m_stextPage = page;
+    m_stextRevision = m_revision;
+    return st;
+}
+
+QList<QRectF> Document::selectionQuads(int page, QPointF a, QPointF b) const
+{
+    QList<QRectF> sonuc;
+    fz_stext_page *st = stext(page);
+    constexpr int MAKS = 1000;
+    std::vector<fz_quad> dortgenler(MAKS);
+    fz_quad *dortgen = dortgenler.data();
+    int n = 0;
+    const fz_point pa_ = fz_make_point(float(a.x()), float(a.y()));
+    const fz_point pb_ = fz_make_point(float(b.x()), float(b.y()));
+    muCall([&] { n = fz_highlight_selection(ctx(), st, pa_, pb_, dortgen, MAKS); });
+    for (int i = 0; i < n; ++i) {
+        fz_rect r = fz_rect_from_quad(dortgen[i]);
+        sonuc.append(QRectF(QPointF(r.x0, r.y0), QPointF(r.x1, r.y1)));
+    }
+    return sonuc;
+}
+
+QString Document::selectionText(int page, QPointF a, QPointF b) const
+{
+    fz_stext_page *st = stext(page);
+    char *metin = nullptr;
+    const fz_point pa_ = fz_make_point(float(a.x()), float(a.y()));
+    const fz_point pb_ = fz_make_point(float(b.x()), float(b.y()));
+#ifdef Q_OS_WIN
+    const int crlf = 1;
+#else
+    const int crlf = 0;
+#endif
+    muCall([&] { metin = fz_copy_selection(ctx(), st, pa_, pb_, crlf); });
+    QString s = QString::fromUtf8(metin ? metin : "");
+    fz_free(ctx(), metin);
+    return s;
 }
 
 QList<QRectF> Document::search(int page, const QString &needle) const

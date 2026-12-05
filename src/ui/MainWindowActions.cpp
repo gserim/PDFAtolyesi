@@ -19,11 +19,14 @@
 #include <QSpinBox>
 #include <QToolButton>
 
+#include "core/Annotations.h"
 #include "core/PageOps.h"
+#include "ui/AnnotDialogs.h"
 #include "ui/Dialogs.h"
 #include "ui/DocumentTab.h"
 #include "ui/Icons.h"
 #include "ui/MainWindow.h"
+#include "ui/Panels.h"
 #include "ui/QuickBar.h"
 #include "ui/Ribbon.h"
 #include "ui/Theme.h"
@@ -84,11 +87,14 @@ QAction *MainWindow::toolAction(const QString &id, const QString &text, const QS
         x->setShortcut(key);
     x->setToolTip(QStringLiteral("%1\n%2").arg(text, hint));
     connect(x, &QAction::triggered, this, [this, id, tool, text, hint] {
+        m_annotTool = 0;
         if (DocumentTab *t = tab()) {
+            t->setAnnotTool(AnnotTool::None);
             t->view()->setTool(tool);
             t->setMode(id == QLatin1String("yer_imi_sec") ? DocumentTab::Mode::BookmarkFromText : DocumentTab::Mode::Normal);
         }
         m_hint->setText(QStringLiteral("<b>%1:</b> %2").arg(text, hint));
+        syncFormatWidgets();
     });
     m_toolGroup->addAction(x);
     addAction(x);
@@ -287,28 +293,11 @@ void MainWindow::buildActions()
             info(this, tr("Hata günlüğü boş — şimdiye kadar hata kaydedilmedi."));
     }, {}, false);
 
+    // ---- yorumlar (Aşama 2) ----
+    buildCommentActions();
+
     // ---- sonraki aşamalara planlanan komutlar ----
     const QList<std::tuple<const char *, const char *, const char *, int>> planlanan = {
-        // Aşama 2: yorumlar
-        {"sec", "Yorumları Seç", "mouse-pointer", 2}, {"daktilo", "Daktilo", "keyboard", 2},
-        {"metin_kutusu", "Metin Kutusu", "font", 2}, {"cagri", "Çağrı", "comment-dots", 2},
-        {"not", "Yapışkan Not", "sticky-note", 2}, {"ek_dosya", "Dosya Eki", "paperclip", 2},
-        {"vurgu", "Metin Vurgula", "highlighter", 2}, {"alan_vurgu", "Alanı Vurgula", "square", 2},
-        {"serbest_vurgu", "Serbest Vurgula", "paint-brush", 2}, {"altcizgi", "Altı Çizili", "underline", 2},
-        {"ustucizili", "Üzeri Çizili", "strikethrough", 2}, {"dalgali", "Dalgalı Çiz", "water", 2},
-        {"metni_degistir", "Metni Değiştir", "text-width", 2}, {"metin_ekle_isaret", "Metin Ekle", "caret-up", 2},
-        {"cizgi", "Çizgi", "minus", 2}, {"ok", "Ok", "long-arrow-alt-right", 2}, {"kutu", "Dikdörtgen", "square", 2},
-        {"elips", "Elips", "circle", 2}, {"cokgen", "Çokgen", "draw-polygon", 2}, {"coklu", "Çoklu Çizgi", "wave-square", 2},
-        {"bulut", "Bulut", "cloud", 2}, {"damga", "Damga", "stamp", 2}, {"imza_gorsel", "İmza Görseli", "file-signature", 2},
-        {"kalem", "Kalem", "pen", 2}, {"silgi", "Silgi", "eraser", 2}, {"mesafe", "Mesafe", "ruler", 2},
-        {"cevre", "Çevresel Uzunluk", "route", 2}, {"alan_olcum", "Alan", "ruler-combined", 2}, {"olcek", "Ölçek…", "sliders-h", 2},
-        {"yorum_ozet", "Yorumları Özetle", "clipboard-list", 2}, {"yorum_ice", "İçe Aktar", "file-import", 2},
-        {"yorum_disa", "Dışa Aktar", "file-export", 2}, {"yorum_duz", "Düzleştir", "layer-group", 2},
-        {"yorum_sil", "Tüm Yorumları Sil", "trash-alt", 2}, {"yorumlar_panel", "Yorumlar", "comments", 2},
-        {"yorum_ekle", "Yorum Ekle", "comment-medical", 2}, {"yorum_onceki", "Önceki", "arrow-circle-up", 2},
-        {"yorum_sonraki", "Sonraki", "arrow-circle-down", 2}, {"baglanti", "Bağlantı Ekle", "link", 2},
-        {"url_baglanti", "URL'lere Bağlantılar Ekle", "globe", 2}, {"web_kaldir", "Tüm Web Bağlantılarını Kaldır", "unlink", 2},
-        {"yapistir", "Yapıştır", "paste", 2},
         // Aşama 3: düzenleme, form, güvenlik
         {"metin_duzenle", "Metin Düzenle", "edit", 3}, {"paragraf_duzenle", "Paragraf Düzenle", "paragraph", 3},
         {"nesne_duzenle", "Nesneleri Düzenle", "object-ungroup", 3}, {"ekle_menu", "Ekle", "plus-square", 3},
@@ -437,7 +426,7 @@ void MainWindow::buildRibbon()
     for (const char *k : {"daktilo", "vurgu", "altcizgi", "not", "ok", "kutu"})
         g->addSmall(A(k));
     g = p->addGroup(tr("Damga"));
-    g->addLarge(A("damga"));
+    g->addLarge(A("damga"), stampMenu(), true);
     g = p->addGroup(tr("Bağlantılar"));
     g->addLarge(A("baglanti"));
     g->addSmall(A("url_baglanti"));
@@ -529,16 +518,18 @@ void MainWindow::buildRibbon()
     g = p->addGroup(tr("Çizim"));
     for (const char *k : {"cizgi", "ok", "kutu", "elips", "cokgen", "coklu", "bulut"}) g->addSmall(A(k));
     g = p->addGroup(tr("Damga"));
-    g->addLarge(A("damga"));
-    g->addLarge(A("imza_gorsel"));
+    g->addLarge(A("damga"), stampMenu(), true);
+    g->addLarge(A("imza_gorsel"), signatureMenu(), true);
     g = p->addGroup(tr("Kalem"));
     g->addSmall(A("kalem"));
     g->addSmall(A("silgi"));
     g = p->addGroup(tr("Ölçü"));
     for (const char *k : {"mesafe", "cevre", "alan_olcum", "olcek"}) g->addSmall(A(k));
+    buildFormatGroup(p);
     g = p->addGroup(tr("Yorumları Yönet"));
     g->addLarge(A("yorum_ozet"));
-    for (const char *k : {"yorum_ice", "yorum_disa", "yorum_goster", "yorum_duz", "yorumlar_panel", "yorum_sil"}) g->addSmall(A(k));
+    g->addLarge(A("yorumlar_panel"));
+    for (const char *k : {"yorum_ice", "yorum_disa", "yorum_goster", "yorum_duz", "yorum_sil"}) g->addSmall(A(k));
 
     // ===================== Koruma =====================
     p = s->addPage(tr("Koruma"));
@@ -626,8 +617,11 @@ void MainWindow::buildRibbon()
     g->addLarge(A("sozcuk"));
     g->addLarge(A("karsilastir"));
     g = p->addGroup(tr("Yorumlar"));
-    for (const char *k : {"yorum_ekle", "yorum_sil", "yorum_onceki", "yorum_sonraki", "yorumlar_panel", "yorum_duz"})
+    for (const char *k : {"yorum_ekle", "yorum_ozellik", "yorum_sil_secili", "yorum_onceki", "yorum_sonraki", "yorumlar_panel", "yorum_ozet"})
         g->addLarge(A(k));
+    g = p->addGroup(tr("Tüm Yorumlar"));
+    for (const char *k : {"yorum_disa", "yorum_ice", "yorum_duz", "yorum_sil"})
+        g->addSmall(A(k));
 
     // ===================== Erişilebilirlik =====================
     p = s->addPage(tr("Erişilebilirlik"));
@@ -723,8 +717,11 @@ int MainWindow::runSelfTest(const QString &outDir, const QString &fixtureDir)
     a(QStringLiteral("sonraki_sayfa"))->trigger();
     a(QStringLiteral("gorunum_geri"))->trigger();
     kontrol(t->currentPage() == 0, "görünüm geçmişi");
-    t->view()->setTool(Tool::TextSelect);
-    emit t->view()->rectSelected(Tool::TextSelect, 0, QRectF(60, 50, 300, 40));
+    a(QStringLiteral("metin_sec"))->trigger();
+    {
+        QRectF b = t->doc().search(0, QStringLiteral("Başlık")).value(0);
+        emit t->view()->textSelected(0, QPointF(b.left() + 1, b.center().y()), QPointF(b.right() + 20, b.center().y()));
+    }
     kontrol(QApplication::clipboard()->text().contains(QStringLiteral("Başlık")), "metin seçimi");
     emit t->view()->rectSelected(Tool::Snapshot, 0, QRectF(60, 50, 300, 100));
     kontrol(!QApplication::clipboard()->image().isNull(), "anlık görüntü");
@@ -756,6 +753,116 @@ int MainWindow::runSelfTest(const QString &outDir, const QString &fixtureDir)
     grab().save(QDir(outDir).filePath(QStringLiteral("04_koyu.png")));
     a(QStringLiteral("koyu"))->setChecked(false);
     toggleDarkTheme();
+
+    // ===================== yorum araçları =====================
+    {
+        auto say = [t] { return int(annots::listAll(t->doc()).size()); };
+        PageView *v = t->view();
+        auto arac = [this](const char *id) { a(QString::fromLatin1(id))->trigger(); };
+        const QRectF b = t->doc().search(1, QStringLiteral("İstanbul")).value(0);
+        arac("vurgu");
+        emit v->textSelected(1, QPointF(b.left() + 1, b.center().y()), QPointF(b.right() - 1, b.center().y()));
+        kontrol(say() == 1, "vurgu aracı");
+        arac("kutu");
+        emit v->rectSelected(Tool::Rect, 1, QRectF(80, 200, 150, 90));
+        const int kutu = t->lastCreatedId();
+        arac("elips");
+        emit v->rectSelected(Tool::Rect, 1, QRectF(260, 200, 150, 90));
+        arac("bulut");
+        emit v->rectSelected(Tool::Rect, 1, QRectF(430, 200, 120, 90));
+        arac("ok");
+        emit v->lineDrawn(1, QPointF(80, 330), QPointF(240, 380));
+        arac("kalem");
+        emit v->freehandDrawn(1, {QPointF(300, 330), QPointF(320, 360), QPointF(350, 340), QPointF(380, 370)});
+        const int kalem = t->lastCreatedId();
+        arac("serbest_vurgu");
+        emit v->freehandDrawn(1, {QPointF(80, 420), QPointF(300, 425)});
+        arac("cokgen");
+        emit v->polyDrawn(1, {QPointF(80, 470), QPointF(200, 470), QPointF(150, 560)});
+        kontrol(say() == 8, "çizim araçları");
+        arac("alan_olcum");
+        emit v->polyDrawn(1, {QPointF(260, 470), QPointF(400, 470), QPointF(400, 560), QPointF(260, 560)});
+        kontrol(say() == 10, "alan ölçümü (şekil + etiket)");
+        t->doc().undo();
+        kontrol(say() == 8, "alan ölçümü tek adımda geri alınır");
+        t->doc().redo();
+        t->refresh();
+        arac("mesafe");
+        emit v->lineDrawn(1, QPointF(80, 620), QPointF(80 + 72 / 2.54 * 5, 620));
+        AnnotInfo bilgi;
+        annots::find(t->doc(), 1, t->lastCreatedId(), bilgi);
+        kontrol(bilgi.contents.startsWith(QStringLiteral("5,00")), "mesafe ölçümü");
+        arac("damga");
+        emit v->clicked(1, QPointF(470, 650), Qt::NoModifier);
+        annots::find(t->doc(), 1, t->lastCreatedId(), bilgi);
+        kontrol(bilgi.subtype == QLatin1String("Stamp"), "damga");
+        arac("alan_vurgu");
+        emit v->rectSelected(Tool::Rect, 1, QRectF(400, 100, 120, 20));
+        const int toplam = say();
+        kontrol(toplam == 13, "toplam yorum sayısı");
+
+        // seç, taşı, biçimlendir, sil
+        arac("sec");
+        t->selectAnnot(1, kutu);
+        kontrol(t->selectedAnnot() == kutu, "yorum seçimi");
+        annots::find(t->doc(), 1, kutu, bilgi);
+        const QRectF eski = bilgi.rect;
+        emit v->annotTransformed(1, kutu, eski, eski.translated(30, 10));
+        annots::find(t->doc(), 1, kutu, bilgi);
+        kontrol(qAbs(bilgi.rect.left() - eski.left() - 30) < 1, "yorumu taşıma");
+        syncFormatWidgets();
+        m_fmtColor->setColor(QColor(0, 0, 255));
+        emit m_fmtColor->colorChanged(QColor(0, 0, 255));
+        annots::find(t->doc(), 1, kutu, bilgi);
+        kontrol(bilgi.color.blue() > 250 && bilgi.color.red() < 5, "biçim grubu seçili yoruma uygulanır");
+        emit v->deleteRequested();
+        kontrol(say() == toplam - 1, "seçili yorumu silme");
+        arac("silgi");
+        emit v->freehandDrawn(1, {QPointF(310, 345), QPointF(330, 352)});
+        AnnotInfo yok;
+        kontrol(!annots::find(t->doc(), 1, kalem, yok), "silgi");
+
+        // panel, gezinme, bağlantı
+        m_dockComments->show();
+        bekle(400);
+        kontrol(m_comments->count() == say(), "yorumlar paneli");
+        arac("el");
+        t->stepAnnot(1);
+        kontrol(t->selectedAnnot() != 0, "sonraki yorum");
+        arac("baglanti");
+        t->run([&] { annots::addLink(t->doc(), 1, QRectF(60, 700, 120, 20), QStringLiteral("#page=1")); });
+        LinkInfo li;
+        kontrol(t->doc().linkAt(1, QPointF(80, 710), li) && li.page == 0, "bağlantı ekleme");
+
+        // XFDF gidiş-dönüş
+        const int once = say();
+        const QByteArray xfdf = annots::exportXfdf(t->doc());
+        t->run([&] { annots::removeAll(t->doc()); });
+        kontrol(say() == 0, "tümünü sil");
+        t->run([&] { annots::importXfdf(t->doc(), xfdf); });
+        kontrol(say() == once, "XFDF içe aktarma");
+
+        // özet belgesi
+        const int sekme = m_tabs->count();
+        commentSummary();
+        bekle(300);
+        kontrol(m_tabs->count() == sekme + 1 && tab() && tab()->doc().pageCount() >= 1, "yorum özeti");
+        if (m_tabs->count() == sekme + 1) {
+            QWidget *w = m_tabs->widget(m_tabs->count() - 1);
+            m_tabs->removeTab(m_tabs->count() - 1);
+            delete w;
+        }
+        m_tabs->setCurrentWidget(t);
+        bekle(200);
+        arac("el");
+        t->goTo(1);
+        t->selectAnnot(1, annots::list(t->doc(), 1).value(1).id);
+        m_ribbon->setCurrentIndex(2);
+        bekle(500);
+        grab().save(QDir(outDir).filePath(QStringLiteral("05_yorumlar.png")));
+        m_dockComments->hide();
+        m_ribbon->setCurrentIndex(0);
+    }
 
     QString kayit = QDir(outDir).filePath(QStringLiteral("kayit.pdf"));
     try {

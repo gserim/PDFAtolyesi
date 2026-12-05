@@ -9,8 +9,8 @@ kullanır ve tek klasörlük bir Windows programı olarak dağıtılır.
 | Aşama | İçerik | Durum |
 |---|---|---|
 | 1 | Görüntüleyici (kesintisiz / tek / iki sayfa), sekmeler, 12 sekmeli şerit menü, Dosya ekranı, Hızlı Başlatma, sayfa küçük resimleri, yer imleri paneli, arama, bağlantılar, anlık görüntü, sayfa işlemleri, yer imi araçları, parola, yazdırma, koyu tema, geri al / yinele | **Tamam** |
-| 2 | Yorum ve çizim araçları, damga, imza görseli, ölçüm, bağlantı düzenleme, yorum paneli | Sırada |
-| 3 | Metin ve resim düzenleme, özellikler paneli, formlar (alan özellikleriyle), karartma, filigran / üst-alt bilgi, dijital imza (USB tokenlı e-imza ve zaman damgası dahil) | Planlandı |
+| 2 | Yorum ve çizim araçları (vurgu, altı/üstü çizili, dalgalı, metni değiştir, not, daktilo, metin kutusu, çağrı, çizgi, ok, dikdörtgen, elips, çokgen, bulut, kalem, silgi), damgalar (Türkçe hazır + özel + resimden), imza görseli (çiz / yaz / resimden), mesafe-çevre-alan ölçümü ve ölçek, bağlantı ekleme/silme, URL'leri bağlantıya çevirme, dosya eki, seç-taşı-boyutlandır, biçim grubu, yorumlar paneli, yorum özeti PDF'i, XFDF içe/dışa aktarma, düzleştirme | **Tamam** |
+| 3 | Metin ve resim düzenleme, özellikler paneli, formlar (alan özellikleriyle), karartma, filigran / üst-alt bilgi, dijital imza (USB tokenlı e-imza ve zaman damgası dahil) | Sırada |
 | 4 | OCR, Word / Excel / PowerPoint dönüşümleri, Araçlar Merkezi, karşılaştırma, erişilebilirlik, sesli okuma | Planlandı |
 
 Henüz taşınmamış komutlar şerit menüde **soluk** görünür; üzerine gelince hangi aşamada
@@ -25,6 +25,7 @@ src/core/      MuPDF sarmalayıcı (arayüzden bağımsız, testli)
                MuPDF journal tabanlı geri al / yinele (yalnızca değişen nesneler saklanır)
   PageOps      döndür, sil, sırala, taşı, ekle, çoğalt, ayır
   Outline      yer imi okuma / yazma
+  Annotations  yorum oluşturma / düzenleme / silme, bağlantılar, ölçüm, XFDF, düzleştirme
 src/ui/        Qt arayüzü (şerit, Dosya ekranı, sayfa görünümü, paneller)
 tests/         çekirdek testleri (tests/fixtures örnek PDF'leri)
 scripts/       Windows ve Linux derleme betikleri

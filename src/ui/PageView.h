@@ -7,6 +7,7 @@
 #include <QList>
 #include <QPixmap>
 #include <QPointF>
+#include <QTimer>
 #include <QRectF>
 #include <functional>
 
@@ -16,11 +17,19 @@ class Document;
 
 namespace pa::ui {
 
+// Görüntüleyicinin fare hareketi türleri. Hangi açıklamanın oluşacağına DocumentTab karar verir.
 enum class Tool {
     Hand, TextSelect, Snapshot, Zoom,
-    // sonraki aşamalarda doldurulacak genel araçlar
-    Rect, Line, Freehand, Click
+    Select,       // açıklama seç / taşı / boyutlandır
+    Rect,         // alan çiz (tıklama da olur)
+    Line,         // iki nokta arası çizgi
+    Freehand,     // serbest çizim
+    Click,        // yalnızca tıklama
+    Poly          // tıklayarak nokta ekle, çift tık / Enter ile bitir
 };
+
+// Sürükleme önizlemesinin şekli
+enum class Preview { Box, Ellipse, Line, Arrow, Highlight };
 
 class PageView : public QAbstractScrollArea {
     Q_OBJECT
@@ -45,6 +54,18 @@ public:
 
     void setTool(Tool t);
     Tool tool() const { return m_tool; }
+    void setPreview(Preview p) { m_preview = p; }
+    void cancelPoly();
+
+    // ---- açıklama seçimi (DocumentTab sağlar) ----
+    std::function<int(int page, QPointF pos)> annotAt;          // 0 = yok
+    std::function<QRectF(int page, int id)> annotBounds;        // boş = yok
+    std::function<bool(int page, int id)> annotResizable;
+    std::function<QString(int page, QPointF pos)> tooltipAt;
+    void setSelection(int page, int id);
+    void clearSelection();
+    int selectedPage() const { return m_selPage; }
+    int selectedId() const { return m_selId; }
     void setInvert(bool on);
     bool invert() const { return m_invert; }
     void setShowAnnotations(bool on);
@@ -68,6 +89,13 @@ signals:
     void lineDrawn(int page, QPointF from, QPointF to);
     void freehandDrawn(int page, QList<QPointF> points);
     void contextMenuAt(int page, QPointF pos, QPoint globalPos);
+    void textSelected(int page, QPointF from, QPointF to);
+    void polyDrawn(int page, QList<QPointF> points);
+    void annotTransformed(int page, int id, QRectF oldBox, QRectF newBox);
+    void selectionChanged(int page, int id);
+    void annotActivated(int page, int id);      // çift tık
+    void deleteRequested();
+    void escapePressed();
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -89,6 +117,11 @@ private:
     void applyFit();
     void updateCursor();
     QPoint offset() const;
+    QPointF clampToPage(int page, const QPoint &viewPos) const;
+    int handleAt(const QPoint &viewPos) const;        // seçim tutamacı (0..7) ya da -1
+    QRectF handleRect(int i, const QRectF &viewBox) const;
+    void refreshSelectionRect();
+    void checkHover();
 
     Document *m_doc = nullptr;
     double m_zoom = 1.0;
@@ -125,6 +158,24 @@ private:
     int m_dragPage = -1;
     QPointF m_dragStart, m_dragNow;
     QList<QPointF> m_path;
+    Preview m_preview = Preview::Box;
+
+    // seçim
+    int m_selPage = -1;
+    int m_selId = 0;
+    QRectF m_selRect;               // sayfa koordinatında
+    enum class SelDrag { None, Move, Resize } m_selDrag = SelDrag::None;
+    int m_handle = -1;
+    QRectF m_selNew;
+    bool m_panning = false;
+
+    // çokgen
+    QList<QPointF> m_poly;
+    int m_polyPage = -1;
+    QPointF m_hover;
+
+    QTimer *m_hoverTimer = nullptr;
+    QPoint m_hoverView;
 };
 
 } // namespace pa::ui

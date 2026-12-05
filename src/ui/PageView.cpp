@@ -3,10 +3,12 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
+#include <QLineF>
 #include <QPainter>
 #include <QPainterPath>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QToolTip>
 #include <QWheelEvent>
 #include <cmath>
 
@@ -29,6 +31,10 @@ PageView::PageView(QWidget *parent) : QAbstractScrollArea(parent)
     verticalScrollBar()->setSingleStep(40);
     horizontalScrollBar()->setSingleStep(40);
     setFrameShape(QFrame::NoFrame);
+    m_hoverTimer = new QTimer(this);
+    m_hoverTimer->setSingleShot(true);
+    m_hoverTimer->setInterval(120);
+    connect(m_hoverTimer, &QTimer::timeout, this, &PageView::checkHover);
 }
 
 void PageView::setDocument(Document *doc)
@@ -48,6 +54,7 @@ void PageView::documentChanged()
     if (m_fit != Fit::None)
         applyFit();
     relayout();
+    refreshSelectionRect();
     viewport()->update();
 }
 
@@ -346,22 +353,73 @@ void PageView::paintEvent(QPaintEvent *)
         }
         if (overlay)
             overlay(p, i, m_zoom);
+        // seçili açıklama
+        if (m_selPage == i && m_selId) {
+            QRectF kutu = m_selDrag != SelDrag::None ? m_selNew : m_selRect;
+            QRectF vk(kutu.topLeft() * m_zoom, kutu.size() * m_zoom);
+            vk.adjust(-2, -2, 2, 2);
+            p.setRenderHint(QPainter::Antialiasing, false);
+            p.setPen(QPen(accentColor(), 1, Qt::DashLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(vk);
+            if (m_selDrag == SelDrag::None && annotResizable && annotResizable(m_selPage, m_selId)) {
+                p.setPen(QPen(accentColor(), 1));
+                p.setBrush(Qt::white);
+                for (int h = 0; h < 8; ++h)
+                    p.drawRect(handleRect(h, vk));
+            }
+        }
+        // çokgen önizlemesi
+        if (m_tool == Tool::Poly && m_polyPage == i && !m_poly.isEmpty()) {
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(accentColor(), 1.5));
+            QPolygonF pg;
+            for (const QPointF &q : m_poly)
+                pg << q * m_zoom;
+            pg << m_hover * m_zoom;
+            p.drawPolyline(pg);
+            p.setBrush(accentColor());
+            for (const QPointF &q : m_poly)
+                p.drawEllipse(q * m_zoom, 3, 3);
+        }
         // sürükleme önizlemesi
-        if (m_pressed && m_dragPage == i && m_tool != Tool::Hand && m_tool != Tool::Click) {
+        if (m_pressed && m_dragPage == i && !m_panning && m_selDrag == SelDrag::None &&
+            m_tool != Tool::Hand && m_tool != Tool::Click && m_tool != Tool::Select && m_tool != Tool::Poly) {
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(QPen(accentColor(), 1.5, m_tool == Tool::Snapshot ? Qt::DashLine : Qt::SolidLine));
-            if (m_tool == Tool::Freehand && m_path.size() > 1) {
+            p.setBrush(Qt::NoBrush);
+            if (m_tool == Tool::TextSelect) {
+                QColor dolgu = accentColor();
+                dolgu.setAlpha(80);
+                try {
+                    for (const QRectF &q : m_doc->selectionQuads(i, m_dragStart, m_dragNow))
+                        p.fillRect(QRectF(q.topLeft() * m_zoom, q.size() * m_zoom), dolgu);
+                } catch (const std::exception &) {
+                }
+            } else if (m_tool == Tool::Freehand && m_path.size() > 1) {
                 QPainterPath yol(m_path.first() * m_zoom);
                 for (const QPointF &q : m_path) yol.lineTo(q * m_zoom);
                 p.drawPath(yol);
             } else if (m_tool == Tool::Line) {
-                p.drawLine(m_dragStart * m_zoom, m_dragNow * m_zoom);
+                const QPointF a = m_dragStart * m_zoom, b = m_dragNow * m_zoom;
+                p.drawLine(a, b);
+                if (m_preview == Preview::Arrow) {
+                    const double aci = std::atan2(b.y() - a.y(), b.x() - a.x());
+                    for (double d : {2.6, -2.6})
+                        p.drawLine(b, b + QPointF(std::cos(aci + d), std::sin(aci + d)) * 12);
+                }
             } else {
                 QRectF sr = QRectF(m_dragStart * m_zoom, m_dragNow * m_zoom).normalized();
-                QColor dolgu = accentColor();
-                dolgu.setAlpha(m_tool == Tool::TextSelect ? 60 : 30);
-                p.fillRect(sr, dolgu);
-                p.drawRect(sr);
+                if (m_preview == Preview::Ellipse) {
+                    p.drawEllipse(sr);
+                } else if (m_preview == Preview::Highlight) {
+                    p.fillRect(sr, QColor(255, 230, 0, 110));
+                } else {
+                    QColor dolgu = accentColor();
+                    dolgu.setAlpha(30);
+                    p.fillRect(sr, dolgu);
+                    p.drawRect(sr);
+                }
             }
         }
         p.restore();
@@ -391,8 +449,84 @@ void PageView::setShowAnnotations(bool on)
 
 void PageView::setTool(Tool t)
 {
+    if (t != Tool::Poly)
+        cancelPoly();
     m_tool = t;
+    if (t != Tool::Select && t != Tool::Hand)
+        clearSelection();
     updateCursor();
+}
+
+void PageView::cancelPoly()
+{
+    m_poly.clear();
+    m_polyPage = -1;
+    viewport()->update();
+}
+
+void PageView::setSelection(int page, int id)
+{
+    m_selPage = page;
+    m_selId = id;
+    m_selDrag = SelDrag::None;
+    refreshSelectionRect();
+    viewport()->update();
+}
+
+void PageView::clearSelection()
+{
+    if (!m_selId)
+        return;
+    m_selPage = -1;
+    m_selId = 0;
+    m_selRect = QRectF();
+    viewport()->update();
+    emit selectionChanged(-1, 0);
+}
+
+void PageView::refreshSelectionRect()
+{
+    if (!m_selId)
+        return;
+    QRectF r = annotBounds ? annotBounds(m_selPage, m_selId) : QRectF();
+    if (r.isEmpty() && r.width() <= 0 && r.height() <= 0) {
+        m_selPage = -1;
+        m_selId = 0;
+        m_selRect = QRectF();
+        emit selectionChanged(-1, 0);
+        return;
+    }
+    m_selRect = r;
+}
+
+QRectF PageView::handleRect(int i, const QRectF &v) const
+{
+    const double x[3] = {v.left(), v.center().x(), v.right()};
+    const double y[3] = {v.top(), v.center().y(), v.bottom()};
+    static const int ix[8] = {0, 1, 2, 2, 2, 1, 0, 0};
+    static const int iy[8] = {0, 0, 0, 1, 2, 2, 2, 1};
+    return QRectF(x[ix[i]] - 3.5, y[iy[i]] - 3.5, 7, 7);
+}
+
+int PageView::handleAt(const QPoint &vp) const
+{
+    if (!m_selId || m_selPage < 0 || m_selPage >= m_rects.size() || !annotResizable || !annotResizable(m_selPage, m_selId))
+        return -1;
+    const QRectF sayfa = m_rects[m_selPage].translated(-offset());
+    QRectF vk(sayfa.topLeft() + m_selRect.topLeft() * m_zoom, m_selRect.size() * m_zoom);
+    vk.adjust(-2, -2, 2, 2);
+    for (int h = 0; h < 8; ++h)
+        if (handleRect(h, vk).adjusted(-3, -3, 3, 3).contains(vp))
+            return h;
+    return -1;
+}
+
+QPointF PageView::clampToPage(int page, const QPoint &v) const
+{
+    QRectF r = m_rects[page].translated(-offset());
+    QPointF yerel = (QPointF(v) - r.topLeft()) / m_zoom;
+    QSizeF s = r.size() / m_zoom;
+    return QPointF(qBound(0.0, yerel.x(), s.width()), qBound(0.0, yerel.y(), s.height()));
 }
 
 void PageView::updateCursor()
@@ -400,8 +534,43 @@ void PageView::updateCursor()
     switch (m_tool) {
     case Tool::Hand: viewport()->setCursor(Qt::OpenHandCursor); break;
     case Tool::TextSelect: viewport()->setCursor(Qt::IBeamCursor); break;
-    case Tool::Click: viewport()->setCursor(Qt::ArrowCursor); break;
+    case Tool::Click: case Tool::Select: viewport()->setCursor(Qt::ArrowCursor); break;
     default: viewport()->setCursor(Qt::CrossCursor); break;
+    }
+}
+
+void PageView::checkHover()
+{
+    if (m_pressed || !m_doc)
+        return;
+    int sayfa;
+    QPointF pos;
+    if (!viewToPage(m_hoverView, sayfa, pos)) {
+        QToolTip::hideText();
+        return;
+    }
+    const int h = handleAt(m_hoverView);
+    if (h >= 0) {
+        static const Qt::CursorShape sekil[8] = {Qt::SizeFDiagCursor, Qt::SizeVerCursor, Qt::SizeBDiagCursor, Qt::SizeHorCursor,
+                                                 Qt::SizeFDiagCursor, Qt::SizeVerCursor, Qt::SizeBDiagCursor, Qt::SizeHorCursor};
+        viewport()->setCursor(sekil[h]);
+        return;
+    }
+    const bool secim = m_tool == Tool::Hand || m_tool == Tool::Select;
+    int id = 0;
+    if (secim && annotAt) {
+        id = annotAt(sayfa, pos);
+        if (id)
+            viewport()->setCursor(Qt::SizeAllCursor);
+        else
+            updateCursor();
+    }
+    if (tooltipAt && (secim || m_tool == Tool::Click)) {
+        const QString ipucu = tooltipAt(sayfa, pos);
+        if (ipucu.isEmpty())
+            QToolTip::hideText();
+        else
+            QToolTip::showText(viewport()->mapToGlobal(m_hoverView), ipucu, viewport());
     }
 }
 
@@ -434,7 +603,10 @@ void PageView::mousePressEvent(QMouseEvent *e)
 {
     if (e->button() != Qt::LeftButton || !m_doc)
         return;
+    QToolTip::hideText();
     m_pressed = true;
+    m_panning = false;
+    m_selDrag = SelDrag::None;
     m_pressView = m_lastView = e->position().toPoint();
     m_scrollStart = offset();
     QPointF pos;
@@ -443,16 +615,51 @@ void PageView::mousePressEvent(QMouseEvent *e)
         m_dragStart = m_dragNow = pos;
         m_path = {pos};
     }
-    if (m_tool == Tool::Hand)
-        viewport()->setCursor(Qt::ClosedHandCursor);
+    if (m_tool == Tool::Hand || m_tool == Tool::Select) {
+        // önce seçim tutamacı, sonra açıklama, en son kaydırma
+        const int h = handleAt(m_pressView);
+        if (h >= 0) {
+            m_selDrag = SelDrag::Resize;
+            m_handle = h;
+            m_selNew = m_selRect;
+            m_dragPage = m_selPage;
+            m_dragStart = m_dragNow = clampToPage(m_selPage, m_pressView);
+            return;
+        }
+        const int id = (m_dragPage >= 0 && annotAt) ? annotAt(m_dragPage, pos) : 0;
+        if (id) {
+            if (id != m_selId || m_dragPage != m_selPage) {
+                m_selPage = m_dragPage;
+                m_selId = id;
+                refreshSelectionRect();
+                emit selectionChanged(m_selPage, m_selId);
+            }
+            m_selDrag = SelDrag::Move;
+            m_selNew = m_selRect;
+            viewport()->update();
+            return;
+        }
+        clearSelection();
+        if (m_tool == Tool::Hand) {
+            m_panning = true;
+            viewport()->setCursor(Qt::ClosedHandCursor);
+        }
+    }
 }
 
 void PageView::mouseMoveEvent(QMouseEvent *e)
 {
     const QPoint v = e->position().toPoint();
-    if (!m_pressed)
+    if (!m_pressed) {
+        m_hoverView = v;
+        if (m_tool == Tool::Poly && !m_poly.isEmpty() && m_polyPage >= 0 && m_polyPage < m_rects.size()) {
+            m_hover = clampToPage(m_polyPage, v);
+            viewport()->update();
+        }
+        m_hoverTimer->start();
         return;
-    if (m_tool == Tool::Hand) {
+    }
+    if (m_panning) {
         QPoint d = v - m_pressView;
         horizontalScrollBar()->setValue(m_scrollStart.x() - d.x());
         verticalScrollBar()->setValue(m_scrollStart.y() - d.y());
@@ -460,12 +667,27 @@ void PageView::mouseMoveEvent(QMouseEvent *e)
     }
     if (m_dragPage < 0)
         return;
-    QRectF r = m_rects[m_dragPage].translated(-offset());
-    QPointF yerel = (QPointF(v) - r.topLeft()) / m_zoom;
-    QSizeF s = r.size() / m_zoom;
-    m_dragNow = QPointF(qBound(0.0, yerel.x(), s.width()), qBound(0.0, yerel.y(), s.height()));
-    if (m_tool == Tool::Freehand)
+    m_dragNow = clampToPage(m_dragPage, v);
+    if (m_selDrag == SelDrag::Move) {
+        m_selNew = m_selRect.translated(m_dragNow - m_dragStart);
+    } else if (m_selDrag == SelDrag::Resize) {
+        QRectF r = m_selRect;
+        const QPointF d = m_dragNow - m_dragStart;
+        const bool sol = m_handle == 0 || m_handle == 6 || m_handle == 7;
+        const bool sag = m_handle == 2 || m_handle == 3 || m_handle == 4;
+        const bool ust = m_handle == 0 || m_handle == 1 || m_handle == 2;
+        const bool alt = m_handle == 4 || m_handle == 5 || m_handle == 6;
+        if (sol) r.setLeft(r.left() + d.x());
+        if (sag) r.setRight(r.right() + d.x());
+        if (ust) r.setTop(r.top() + d.y());
+        if (alt) r.setBottom(r.bottom() + d.y());
+        r = r.normalized();
+        if (r.width() < 4) r.setWidth(4);
+        if (r.height() < 4) r.setHeight(4);
+        m_selNew = r;
+    } else if (m_tool == Tool::Freehand) {
         m_path.append(m_dragNow);
+    }
     m_lastView = v;
     viewport()->update();
 }
@@ -479,9 +701,38 @@ void PageView::mouseReleaseEvent(QMouseEvent *e)
     const bool hareket = (e->position().toPoint() - m_pressView).manhattanLength() > 4;
     const int sayfa = m_dragPage;
     viewport()->update();
+
+    if (m_selDrag != SelDrag::None) {
+        const SelDrag tur = m_selDrag;
+        m_selDrag = SelDrag::None;
+        if (hareket && m_selId) {
+            const QRectF eski = m_selRect, yeni = m_selNew;
+            m_selRect = yeni;
+            emit annotTransformed(m_selPage, m_selId, eski, yeni);
+        } else if (tur == SelDrag::Move && !hareket) {
+            emit clicked(sayfa, m_dragStart, e->modifiers());
+        }
+        return;
+    }
+    if (m_panning) {
+        m_panning = false;
+        if (!hareket && sayfa >= 0)
+            emit clicked(sayfa, m_dragStart, e->modifiers());
+        return;
+    }
     if (sayfa < 0)
         return;
-    if (m_tool == Tool::Hand || m_tool == Tool::Click || !hareket) {
+    if (m_tool == Tool::Poly) {
+        if (m_poly.isEmpty())
+            m_polyPage = sayfa;
+        if (sayfa == m_polyPage) {
+            m_poly.append(m_dragStart);
+            m_hover = m_dragStart;
+        }
+        viewport()->update();
+        return;
+    }
+    if (m_tool == Tool::Hand || m_tool == Tool::Click || m_tool == Tool::Select || !hareket) {
         if (!hareket)
             emit clicked(sayfa, m_dragStart, e->modifiers());
         if (m_tool == Tool::Zoom && !hareket)
@@ -489,6 +740,9 @@ void PageView::mouseReleaseEvent(QMouseEvent *e)
         return;
     }
     switch (m_tool) {
+    case Tool::TextSelect:
+        emit textSelected(sayfa, m_dragStart, m_dragNow);
+        break;
     case Tool::Line:
         emit lineDrawn(sayfa, m_dragStart, m_dragNow);
         break;
@@ -512,16 +766,46 @@ void PageView::mouseDoubleClickEvent(QMouseEvent *e)
 {
     int sayfa;
     QPointF pos;
-    if (viewToPage(e->position().toPoint(), sayfa, pos))
-        emit doubleClicked(sayfa, pos);
+    if (m_tool == Tool::Poly) {
+        // çift tıklamanın ilk tıklaması zaten bir nokta ekledi; yinelenenleri at
+        QList<QPointF> l;
+        for (const QPointF &q : m_poly)
+            if (l.isEmpty() || QLineF(l.last(), q).length() > 1.5)
+                l.append(q);
+        const int s = m_polyPage;
+        cancelPoly();
+        if (l.size() >= 2)
+            emit polyDrawn(s, l);
+        return;
+    }
+    if (!viewToPage(e->position().toPoint(), sayfa, pos))
+        return;
+    if ((m_tool == Tool::Hand || m_tool == Tool::Select) && annotAt) {
+        if (int id = annotAt(sayfa, pos)) {
+            emit annotActivated(sayfa, id);
+            return;
+        }
+    }
+    emit doubleClicked(sayfa, pos);
 }
 
 void PageView::contextMenuEvent(QContextMenuEvent *e)
 {
     int sayfa;
     QPointF pos;
-    if (viewToPage(e->pos(), sayfa, pos))
+    if (viewToPage(e->pos(), sayfa, pos)) {
+        if (annotAt) {
+            const int id = annotAt(sayfa, pos);
+            if (id && (id != m_selId || sayfa != m_selPage)) {
+                m_selPage = sayfa;
+                m_selId = id;
+                refreshSelectionRect();
+                viewport()->update();
+                emit selectionChanged(sayfa, id);
+            }
+        }
         emit contextMenuAt(sayfa, pos, e->globalPos());
+    }
 }
 
 void PageView::keyPressEvent(QKeyEvent *e)
@@ -531,6 +815,41 @@ void PageView::keyPressEvent(QKeyEvent *e)
         return;
     }
     switch (e->key()) {
+    case Qt::Key_Escape:
+        if (!m_poly.isEmpty())
+            cancelPoly();
+        else if (m_selId)
+            clearSelection();
+        else
+            emit escapePressed();
+        return;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        if (m_tool == Tool::Poly && m_poly.size() >= 2) {
+            const QList<QPointF> l = m_poly;
+            const int s = m_polyPage;
+            cancelPoly();
+            emit polyDrawn(s, l);
+            return;
+        }
+        break;
+    case Qt::Key_Backspace:
+        if (!m_poly.isEmpty()) {
+            m_poly.removeLast();
+            viewport()->update();
+            return;
+        }
+        if (m_selId) {
+            emit deleteRequested();
+            return;
+        }
+        break;
+    case Qt::Key_Delete:
+        if (m_selId) {
+            emit deleteRequested();
+            return;
+        }
+        break;
     case Qt::Key_PageDown:
         if (m_layout == Layout::Single) { goToPage(m_singlePage + 1); return; }
         break;
