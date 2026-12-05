@@ -28,6 +28,7 @@
 #include "core/Forms.h"
 #include "core/Editing.h"
 #include "core/PageMarks.h"
+#include "core/PageObjects.h"
 #include <QTimer>
 #include "ui/MainWindow.h"
 #include "ui/SidePanels.h"
@@ -398,6 +399,7 @@ void MainWindow::buildRibbon()
     g->addIconRow({A("ozellik_paneli"), A("ekler_paneli"), A("katmanlar_paneli")});
     g = p->addGroup(tr("Nesneler"));
     g->addLarge(A("metin_duzenle"));
+    g->addLarge(A("nesne_sec"));
     g->addLarge(A("nesne_duzenle"));
     g->addLarge(A("ekle_menu"));
     g = p->addGroup(tr("Yorum"));
@@ -824,6 +826,33 @@ int MainWindow::runSelfTest(const QString &outDir, const QString &fixtureDir)
         t->run([&] { annots::addLink(t->doc(), 1, QRectF(60, 700, 120, 20), QStringLiteral("#page=1")); });
         LinkInfo li;
         kontrol(t->doc().linkAt(1, QPointF(80, 710), li) && li.page == 0, "bağlantı ekleme");
+
+        // nesne düzenleme (B1)
+        {
+            arac("nesne_sec");
+            const auto nl = objects::list(t->doc(), 1);
+            kontrol(!nl.isEmpty(), "sayfa nesneleri listelenir");
+            int metinIdx = -1;
+            for (const auto &o : nl)
+                if (o.kind == objects::Kind::Text && !o.bbox.isEmpty()) { metinIdx = o.index; break; }
+            kontrol(metinIdx >= 0, "metin nesnesi bulunur");
+            if (metinIdx >= 0) {
+                const QRectF kb = nl[metinIdx].bbox;
+                const int hit = v->annotAt ? v->annotAt(1, kb.center()) : 0;
+                kontrol(hit >= 1, "nesne seçimi (isabet)");
+                v->setSelection(1, metinIdx + 1);
+                emit v->annotTransformed(1, metinIdx + 1, kb, kb.translated(40, 0));
+                kontrol(qAbs(objects::bounds(t->doc(), 1, metinIdx).left() - kb.left() - 40) < 1.5, "nesne taşıma");
+                t->doc().undo();
+                kontrol(qAbs(objects::bounds(t->doc(), 1, metinIdx).left() - kb.left()) < 1.5, "nesne taşıma geri alınır");
+                v->setSelection(1, metinIdx + 1);
+                const int nOnce = nl.size();
+                emit v->deleteRequested();
+                kontrol(objects::list(t->doc(), 1).size() == nOnce - 1, "nesne silme");
+                t->doc().undo();
+            }
+            arac("el");
+        }
 
         // XFDF gidiş-dönüş
         const int once = say();

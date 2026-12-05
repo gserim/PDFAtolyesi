@@ -34,6 +34,7 @@ struct Object {
 
 QList<Object> list(const Document &doc, int page);
 // Konumdaki en üstteki görünür nesne; yoksa -1
+QRectF bounds(const Document &doc, int page, int index);
 int hitTest(const Document &doc, int page, QPointF pos, double tolerance = 2);
 // Sayfa koordinatındaki dikdörtgen içinde tamamen kalan görünür nesneler
 QList<int> inRect(const Document &doc, int page, const QRectF &rect);

@@ -187,8 +187,10 @@ void MainWindow::buildToolActions()
                    tr("Düzenlenecek satırı tıklayın"), K(QStringLiteral("Ctrl+Shift+E")));
     editToolAction(QStringLiteral("paragraf_duzenle"), tr("Paragraf Düzenle"), QStringLiteral("paragraph"), EditTool::ParagraphEdit,
                    tr("Düzenlenecek paragrafı tıklayın"));
-    editToolAction(QStringLiteral("nesne_duzenle"), tr("Nesneleri Düzenle"), QStringLiteral("object-ungroup"), EditTool::ObjectDelete,
+    editToolAction(QStringLiteral("nesne_duzenle"), tr("Alanı Temizle"), QStringLiteral("eraser"), EditTool::ObjectDelete,
                    tr("İçeriğini sileceğiniz alanı çizin (metin, resim, çizim)"));
+    editToolAction(QStringLiteral("nesne_sec"), tr("Nesneleri Düzenle"), QStringLiteral("object-ungroup"), EditTool::ObjectSelect,
+                   tr("Şekil, resim veya metin bloğunu seçin; sürükleyin, boyutlandırın, sağ tıkla sıra/renk/saydamlık"));
     editToolAction(QStringLiteral("metin_ekle_kalici"), tr("Metin Ekle"), QStringLiteral("font"), EditTool::InsertText,
                    tr("Metnin ekleneceği yeri tıklayın; metin sayfa içeriğine yazılır"));
     QAction *resimArac = editToolAction(QStringLiteral("resim_yerlestir"), tr("Resmi Yerleştir"), QStringLiteral("image"), EditTool::InsertImage,
@@ -1287,7 +1289,7 @@ void MainWindow::showToolsCenter()
 {
     struct Kat { QString ad; QStringList ids; };
     const QList<Kat> kategoriler = {
-        {tr("Düzenle"), {"metin_duzenle", "paragraf_duzenle", "bul_degistir", "resim", "metin_ekle_kalici", "nesne_duzenle"}},
+        {tr("Düzenle"), {"metin_duzenle", "paragraf_duzenle", "bul_degistir", "resim", "metin_ekle_kalici", "nesne_sec", "nesne_duzenle"}},
         {tr("Sayfalar"), {"birlestir_e", "bol", "nup", "kitapcik", "poster", "sayfa_sil", "sayfa_cikar", "sayfa_tasi", "sayfa_cogalt", "sayfa_degistir", "yinelenen_bul", "ters", "sayfa_saga", "kirp", "boyutlandir", "kenar_ekle"}},
         {tr("Dönüştür"), {"aktar_word", "aktar_excel", "aktar_ppt", "aktar_resim", "aktar_metin", "aktar_html", "aktar_md", "aktar_pdfa", "aktar_resimler", "olustur", "panodan_pdf"}},
         {tr("İyileştir"), {"optimize", "resim_sikistir", "rasterlestir", "gri", "onar", "tara", "tarama_iyilestir", "ocr", "toplu"}},

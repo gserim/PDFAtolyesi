@@ -29,7 +29,7 @@ enum class EditTool {
     None,
     TextEdit, ParagraphEdit, ObjectDelete, InsertImage, InsertText, Redact,
     FieldText, FieldButton, FieldCheck, FieldRadio, FieldList, FieldCombo, FieldSignature, FieldDate,
-    FieldSelect, SignArea
+    FieldSelect, SignArea, ObjectSelect
 };
 
 class DocumentTab : public QWidget {
@@ -80,6 +80,9 @@ public:
     void setEditTool(EditTool t);
     EditTool editTool() const { return m_editTool; }
     bool selectionIsField() const { return m_editTool == EditTool::FieldSelect; }
+    bool selectionIsObject() const { return m_editTool == EditTool::ObjectSelect; }
+    void objectMenu(int page, QPointF pos, QPoint global);
+    void objectCommand(const QString &cmd);                  // sec-menüden: on, arka, ileri, geri, cogalt, renk, saydam, resim_degis, resim_kaydet
     std::function<QImage()> pendingImage;                    // Resim Ekle için seçilen resim
     // İmza: alan (fieldId > 0) ya da çizilen alan için imzalama isteği
     std::function<void(int page, QRectF rect, int fieldId)> signRequest;

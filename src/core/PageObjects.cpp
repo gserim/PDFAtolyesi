@@ -650,6 +650,12 @@ QList<Object> list(const Document &doc, int page)
     return r;
 }
 
+QRectF bounds(const Document &doc, int page, int index)
+{
+    const Analiz &a = analiz(doc, page);
+    return index >= 0 && index < a.nesneler.size() ? a.nesneler[index].bbox : QRectF();
+}
+
 int hitTest(const Document &doc, int page, QPointF pos, double tol)
 {
     const Analiz &a = analiz(doc, page);

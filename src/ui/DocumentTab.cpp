@@ -1,6 +1,8 @@
 #include "ui/DocumentTab.h"
 
 #include <QApplication>
+#include <QColorDialog>
+#include <QTransform>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
@@ -23,6 +25,7 @@
 #include "core/Editing.h"
 #include "core/Forms.h"
 #include "core/PageMarks.h"
+#include "core/PageObjects.h"
 #include "ui/AnnotDialogs.h"
 #include "ui/Dialogs.h"
 #include "ui/Icons.h"
@@ -53,7 +56,9 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
             editAnnot(page, id);
     });
     connect(m_view, &PageView::deleteRequested, this, [this] {
-        if (selectionIsField()) {
+        if (selectionIsObject()) {
+            objectCommand(QStringLiteral("sil"));
+        } else if (selectionIsField()) {
             const int page = m_view->selectedPage(), id = m_view->selectedId();
             m_view->clearSelection();
             run([&] { forms::remove(*m_doc, page, id); }, tr("Alan silindi."));
@@ -66,7 +71,15 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     connect(m_view, &PageView::escapePressed, this, &DocumentTab::escapePressed);
     connect(m_view, &PageView::selectionChanged, this, &DocumentTab::annotSelectionChanged);
     connect(m_view, &PageView::annotTransformed, this, [this](int page, int id, QRectF eski, QRectF yeni) {
-        if (selectionIsField())
+        if (selectionIsObject()) {
+            if (eski.width() < 0.01 || eski.height() < 0.01)
+                return;
+            QTransform t;
+            t.translate(yeni.left(), yeni.top());
+            t.scale(yeni.width() / eski.width(), yeni.height() / eski.height());
+            t.translate(-eski.left(), -eski.top());
+            run([&] { objects::transform(*m_doc, page, {id - 1}, t); });
+        } else if (selectionIsField())
             run([&] { forms::setRect(*m_doc, page, id, yeni); });
         else
             run([&] { annots::transform(*m_doc, page, id, eski, yeni); });
@@ -99,6 +112,8 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     // görüntüleyicinin yorum seçimi için kancalar
     m_view->annotAt = [this](int page, QPointF pos) {
         try {
+            if (selectionIsObject())
+                return objects::hitTest(*m_doc, page, pos, 2.0 / qMax(0.25, m_view->zoom())) + 1;
             if (selectionIsField())
                 return forms::hitTest(*m_doc, page, pos);
             return annots::hitTest(*m_doc, page, pos, 3.0 / qMax(0.25, m_view->zoom()));
@@ -109,6 +124,8 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     m_view->annotBounds = [this](int page, int id) {
         AnnotInfo i;
         try {
+            if (selectionIsObject())
+                return objects::bounds(*m_doc, page, id - 1);
             if (selectionIsField()) {
                 forms::FieldInfo f;
                 return forms::find(*m_doc, page, id, f) ? f.rect : QRectF();
@@ -122,7 +139,7 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     m_view->annotResizable = [this](int page, int id) {
         AnnotInfo i;
         try {
-            if (selectionIsField())
+            if (selectionIsObject() || selectionIsField())
                 return true;
             return annots::find(*m_doc, page, id, i) && i.resizable;
         } catch (const std::exception &) {
@@ -131,6 +148,13 @@ DocumentTab::DocumentTab(QWidget *parent) : QWidget(parent), m_doc(std::make_uni
     };
     m_view->tooltipAt = [this](int page, QPointF pos) -> QString {
         try {
+            if (selectionIsObject()) {
+                const int k = objects::hitTest(*m_doc, page, pos, 2.0 / qMax(0.25, m_view->zoom()));
+                if (k < 0)
+                    return {};
+                const auto l = objects::list(*m_doc, page);
+                return k < l.size() ? objects::kindName(l[k].kind).toHtmlEscaped() : QString();
+            }
             if (m_view->tool() == Tool::Hand || selectionIsField()) {
                 if (int fid = forms::hitTest(*m_doc, page, pos)) {
                     forms::FieldInfo f;
@@ -855,6 +879,10 @@ void DocumentTab::stepAnnot(int delta)
 
 void DocumentTab::onContextMenu(int page, QPointF pos, QPoint global)
 {
+    if (selectionIsObject()) {
+        objectMenu(page, pos, global);
+        return;
+    }
     QMenu m(this);
     int id = 0;
     AnnotInfo bilgi;
@@ -920,13 +948,109 @@ void DocumentTab::setEditTool(EditTool t)
     Tool hareket = Tool::Rect;
     switch (t) {
     case EditTool::TextEdit: case EditTool::ParagraphEdit: hareket = Tool::Click; break;
-    case EditTool::FieldSelect: hareket = Tool::Select; break;
+    case EditTool::FieldSelect: case EditTool::ObjectSelect: hareket = Tool::Select; break;
     default: hareket = Tool::Rect; break;
     }
+    m_view->clearSelection();
     m_view->setTool(hareket);
     m_view->setPreview(Preview::Box);
     if (t == EditTool::FieldSelect || (t >= EditTool::FieldText && t <= EditTool::FieldDate))
         setShowFields(true);
+}
+
+void DocumentTab::objectMenu(int page, QPointF pos, QPoint global)
+{
+    const int k = objects::hitTest(*m_doc, page, pos, 2.0 / qMax(0.25, m_view->zoom()));
+    if (k < 0)
+        return;
+    m_view->setSelection(page, k + 1);
+    const auto l = objects::list(*m_doc, page);
+    if (k >= l.size())
+        return;
+    QMenu m(this);
+    m.addSection(objects::kindName(l[k].kind));
+    auto ekle = [&](const QString &ikon, const QString &ad, const QString &cmd) {
+        m.addAction(icon(ikon), ad, this, [this, cmd] { objectCommand(cmd); });
+    };
+    ekle(QStringLiteral("angle-double-up"), tr("En Öne Getir"), QStringLiteral("on"));
+    ekle(QStringLiteral("angle-up"), tr("Bir Öne Getir"), QStringLiteral("ileri"));
+    ekle(QStringLiteral("angle-down"), tr("Bir Arkaya Gönder"), QStringLiteral("geri"));
+    ekle(QStringLiteral("angle-double-down"), tr("En Arkaya Gönder"), QStringLiteral("arka"));
+    m.addSeparator();
+    ekle(QStringLiteral("clone"), tr("Çoğalt"), QStringLiteral("cogalt"));
+    if (l[k].kind == objects::Kind::Path || l[k].kind == objects::Kind::Text) {
+        ekle(QStringLiteral("fill-drip"), tr("Dolgu Rengi…"), QStringLiteral("renk"));
+        ekle(QStringLiteral("pen"), tr("Çizgi Rengi…"), QStringLiteral("cizgi_renk"));
+    }
+    ekle(QStringLiteral("adjust"), tr("Saydamlık…"), QStringLiteral("saydam"));
+    if (l[k].kind == objects::Kind::Image || l[k].kind == objects::Kind::InlineImage) {
+        m.addSeparator();
+        ekle(QStringLiteral("exchange-alt"), tr("Resmi Değiştir…"), QStringLiteral("resim_degis"));
+        ekle(QStringLiteral("save"), tr("Resmi Dışa Aktar…"), QStringLiteral("resim_kaydet"));
+    }
+    m.addSeparator();
+    ekle(QStringLiteral("trash-alt"), tr("Sil"), QStringLiteral("sil"));
+    m.exec(global);
+}
+
+void DocumentTab::objectCommand(const QString &cmd)
+{
+    const int page = m_view->selectedPage(), id = m_view->selectedId();
+    if (page < 0 || id <= 0)
+        return;
+    const int k = id - 1;
+    try {
+        if (cmd == QLatin1String("sil")) {
+            m_view->clearSelection();
+            run([&] { objects::remove(*m_doc, page, {k}); }, tr("Nesne silindi."));
+        } else if (cmd == QLatin1String("on") || cmd == QLatin1String("arka") || cmd == QLatin1String("ileri") || cmd == QLatin1String("geri")) {
+            const auto o = cmd == QLatin1String("on") ? objects::Order::Front : cmd == QLatin1String("arka") ? objects::Order::Back
+                           : cmd == QLatin1String("ileri") ? objects::Order::Forward : objects::Order::Backward;
+            m_view->clearSelection();
+            run([&] { objects::reorder(*m_doc, page, {k}, o); }, tr("Nesne sırası değiştirildi."));
+        } else if (cmd == QLatin1String("cogalt")) {
+            QList<int> yeni;
+            run([&] { yeni = objects::duplicate(*m_doc, page, {k}); }, tr("Nesne çoğaltıldı."));
+            if (!yeni.isEmpty())
+                m_view->setSelection(page, yeni.first() + 1);
+        } else if (cmd == QLatin1String("renk") || cmd == QLatin1String("cizgi_renk")) {
+            const QColor c = QColorDialog::getColor(Qt::black, this, tr("Renk seçin"));
+            if (!c.isValid())
+                return;
+            run([&] {
+                if (cmd == QLatin1String("renk"))
+                    objects::setColors(*m_doc, page, {k}, c, QColor());
+                else
+                    objects::setColors(*m_doc, page, {k}, QColor(), c);
+            }, tr("Renk değiştirildi."));
+        } else if (cmd == QLatin1String("saydam")) {
+            bool ok = false;
+            const int v = QInputDialog::getInt(this, tr("Saydamlık"), tr("Opaklık (%)"), 100, 0, 100, 5, &ok);
+            if (ok)
+                run([&] { objects::setOpacity(*m_doc, page, {k}, v / 100.0); }, tr("Saydamlık uygulandı."));
+        } else if (cmd == QLatin1String("resim_degis")) {
+            const QString yol = QFileDialog::getOpenFileName(this, tr("Yeni resim"), {}, tr("Resimler (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp)"));
+            if (yol.isEmpty())
+                return;
+            const QImage im(yol);
+            if (im.isNull()) {
+                warn(this, tr("Resim açılamadı."));
+                return;
+            }
+            run([&] { objects::replaceImage(*m_doc, page, k, im); }, tr("Resim değiştirildi."));
+        } else if (cmd == QLatin1String("resim_kaydet")) {
+            const QString yol = QFileDialog::getSaveFileName(this, tr("Resmi kaydet"), QStringLiteral("resim.png"), tr("PNG (*.png);;JPEG (*.jpg)"));
+            if (yol.isEmpty())
+                return;
+            const QImage im = objects::extractImage(*m_doc, page, k);
+            if (im.isNull() || !im.save(yol))
+                warn(this, tr("Resim kaydedilemedi."));
+            else
+                emit status(tr("Resim kaydedildi."), 3000);
+        }
+    } catch (const std::exception &e) {
+        warn(this, QString::fromUtf8(e.what()));
+    }
 }
 
 void DocumentTab::setShowFields(bool on)
