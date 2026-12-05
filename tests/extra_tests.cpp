@@ -15,6 +15,7 @@
 #include "core/Layout.h"
 #include "core/PageMarks.h"
 #include "core/PageOps.h"
+#include "core/Spell.h"
 #include "core/VisualCompare.h"
 
 using namespace pa;
@@ -392,6 +393,30 @@ int main(int argc, char **argv)
             Document ud;
             ud.open(g2);
             KONTROL(ud.metadata(FZ_META_INFO_TITLE) == QStringLiteral("Toplu Baslik"));
+        }
+
+        // ---- yazım denetimi (kelime listesiyle) ----
+        {
+            Document sd;
+            sd.open(fix + "/ornek.pdf");
+            annots::addNote(sd, 0, QPointF(100, 100), QStringLiteral("Bu bir denme yazisi"), AnnotStyle());
+            const int fid = forms::create(sd, 0, QRectF(50, 400, 120, 20), forms::FieldType::Text, QStringLiteral("T"));
+            forms::setValue(sd, 0, fid, QStringLiteral("merhba dunya"));
+            auto ch = spell::createWordList({QStringLiteral("bu"), QStringLiteral("bir"), QStringLiteral("deneme"), QStringLiteral("yazısı"),
+                                             QStringLiteral("yazisi"), QStringLiteral("merhaba"), QStringLiteral("dünya"), QStringLiteral("dunya")});
+            const auto sorunlar = spell::scanDocument(sd, *ch);
+            QStringList kelimeler;
+            for (const auto &i : sorunlar)
+                kelimeler << i.word();
+            KONTROL(kelimeler.contains(QStringLiteral("denme")) && kelimeler.contains(QStringLiteral("merhba")));
+            KONTROL(!kelimeler.contains(QStringLiteral("bir")));
+            KONTROL(ch->suggest(QStringLiteral("denme")).contains(QStringLiteral("deneme")));
+            KONTROL(ch->suggest(QStringLiteral("merhba")).contains(QStringLiteral("merhaba")));
+            for (const auto &i : sorunlar)
+                spell::replaceWord(sd, i, i.word() == QStringLiteral("denme") ? QStringLiteral("deneme") : QStringLiteral("merhaba"));
+            KONTROL(spell::scanDocument(sd, *ch).isEmpty());
+            ch->ignore(QStringLiteral("xyzzy"));
+            KONTROL(ch->check(QStringLiteral("xyzzy")).isEmpty());
         }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "İSTİSNA: %s\n", e.what());

@@ -32,6 +32,8 @@ class RibbonPage;
 class StartPage;
 class Speech;
 class PropertiesPanel;
+class AttachmentsPanel;
+class LayersPanel;
 class ThumbnailPanel;
 enum class Tool;
 enum class AnnotTool;
@@ -164,6 +166,17 @@ private:
     void showGuide();
     void readAloud();
 
+    // ---- yerleşim, ekler, betikler, toplu işlem, yazım denetimi (MainWindowExtras.cpp) ----
+    void buildExtraActions();
+    void layoutDialog(int mode);               // 0: N-up, 1: kitapçık, 2: poster
+    void visualCompare();
+    void insertBarcode();
+    void batchDialog();
+    void fieldScriptDialog();
+    void tabOrderDialog();
+    void documentScripts();
+    void spellCheck();
+
     QSettings m_settings;
     QuickBar *m_quick = nullptr;
     Ribbon *m_ribbon = nullptr;
@@ -198,6 +211,10 @@ private:
     Speech *m_speech = nullptr;
     PropertiesPanel *m_props = nullptr;
     QDockWidget *m_dockProps = nullptr;
+    AttachmentsPanel *m_attach = nullptr;
+    QDockWidget *m_dockAttach = nullptr;
+    LayersPanel *m_layers = nullptr;
+    QDockWidget *m_dockLayers = nullptr;
     QSpinBox *m_pageSpin = nullptr;
     QSpinBox *m_goSpin = nullptr;
     QLabel *m_pageTotal = nullptr;

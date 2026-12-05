@@ -42,6 +42,7 @@
 #include "ui/DocumentTab.h"
 #include "ui/Icons.h"
 #include "ui/Panels.h"
+#include "ui/SidePanels.h"
 #include "ui/QuickBar.h"
 #include "ui/Ribbon.h"
 #include "ui/StartPage.h"
@@ -216,7 +217,7 @@ void MainWindow::onTabChanged()
     for (QAction *x : m_docActions)
         x->setEnabled(t != nullptr);
     // Başlangıç sekmesinde yan panelleri gizle
-    QList<QDockWidget *> docklar = {m_dockThumbs, m_dockBookmarks, m_dockComments};
+    QList<QDockWidget *> docklar = {m_dockThumbs, m_dockBookmarks, m_dockComments, m_dockProps, m_dockAttach, m_dockLayers};
     if (!t && !m_docksHidden) {
         m_dockState.clear();
         for (auto *d : docklar) {
@@ -232,6 +233,9 @@ void MainWindow::onTabChanged()
     m_thumbs->setTab(t);
     m_bookmarks->setTab(t);
     m_comments->setTab(t);
+    m_props->setTab(t);
+    m_attach->setTab(t);
+    m_layers->setTab(t);
     if (t) {
         PageView *v = t->view();
         a(QStringLiteral("koyu_sayfa"))->setChecked(v->invert());
@@ -257,6 +261,8 @@ void MainWindow::onDocumentChanged(DocumentTab *t)
         m_thumbs->refresh();
         m_bookmarks->refresh();
         m_comments->refresh();
+        m_attach->refresh();
+        m_layers->refresh();
         syncFormatWidgets();
         updateState();
     }

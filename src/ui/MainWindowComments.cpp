@@ -17,6 +17,7 @@
 #include <QMap>
 #include <QMenu>
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QPainter>
 #include <QAbstractSpinBox>
 #include <QPdfWriter>
@@ -32,6 +33,7 @@
 #include "ui/Icons.h"
 #include "ui/MainWindow.h"
 #include "ui/Panels.h"
+#include "ui/SidePanels.h"
 #include "ui/Ribbon.h"
 
 namespace pa::ui {
@@ -452,6 +454,38 @@ void MainWindow::buildCommentActions()
 
 // ---------------------------------------------------------------- damga ve imza
 
+namespace {
+// Büyük harfe çevirir ama <<alan>> adlarına dokunmaz
+QString buyukHarf(const QString &metin)
+{
+    static const QRegularExpression re(QStringLiteral("<<[^>]*>>"));
+    QString sonuc;
+    int son = 0;
+    auto it = re.globalMatch(metin);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        sonuc += metin.mid(son, m.capturedStart() - son).toUpper() + m.captured();
+        son = m.capturedEnd();
+    }
+    return sonuc + metin.mid(son).toUpper();
+}
+
+// <<tarih>>, <<saat>>, <<tarihsaat>>, <<kullanici>>, <<dosya>> alanlarını doldurur
+QString expandStampTokens(QString metin, const QString &kullanici, const QString &dosya)
+{
+    const QDateTime simdi = QDateTime::currentDateTime();
+    struct Alan { const char *ad; QString deger; };
+    const Alan alanlar[] = {{"tarihsaat", simdi.toString(QStringLiteral("dd.MM.yyyy HH:mm"))},
+                            {"tarih", simdi.toString(QStringLiteral("dd.MM.yyyy"))},
+                            {"saat", simdi.toString(QStringLiteral("HH:mm"))},
+                            {"kullanici", kullanici},
+                            {"dosya", QFileInfo(dosya).completeBaseName()}};
+    for (const Alan &a : alanlar)
+        metin.replace(QStringLiteral("<<%1>>").arg(QLatin1String(a.ad)), a.deger, Qt::CaseInsensitive);
+    return metin;
+}
+} // namespace
+
 QMenu *MainWindow::stampMenu()
 {
     static QMenu *m = nullptr;
@@ -491,7 +525,8 @@ QMenu *MainWindow::stampMenu()
             m_settings.setValue(QStringLiteral("damga/tarihli"), on);
         });
         m->addAction(icon(QStringLiteral("edit")), tr("Özel Metinli Damga…"), this, [this, sec] {
-            QVariantMap v = askForm(this, tr("Özel Damga"), {{Field::Text, QStringLiteral("m"), tr("Metin"), m_stampText},
+            QVariantMap v = askForm(this, tr("Özel Damga"), {{Field::Text, QStringLiteral("m"), tr("Metin"), m_stampText, {},
+                                                               tr("Dinamik alanlar yerleştirme anında doldurulur: <<tarih>> <<saat>> <<kullanici>> <<dosya>>")},
                                                               {Field::Choice, QStringLiteral("r"), tr("Renk"), tr("Kırmızı"),
                                                                {tr("Kırmızı"), tr("Yeşil"), tr("Mavi"), tr("Turuncu"), tr("Mor"), tr("Gri")}}});
             if (v.isEmpty() || v[QStringLiteral("m")].toString().trimmed().isEmpty())
@@ -499,7 +534,7 @@ QMenu *MainWindow::stampMenu()
             static const QMap<QString, QColor> renkler = {{tr("Kırmızı"), QColor(0xc6, 0x28, 0x28)}, {tr("Yeşil"), QColor(0x2e, 0x7d, 0x32)},
                                                           {tr("Mavi"), QColor(0x15, 0x65, 0xc0)}, {tr("Turuncu"), QColor(0xef, 0x6c, 0x00)},
                                                           {tr("Mor"), QColor(0x6a, 0x1b, 0x9a)}, {tr("Gri"), QColor(0x45, 0x5a, 0x64)}};
-            sec(v[QStringLiteral("m")].toString().trimmed().toUpper(), renkler.value(v[QStringLiteral("r")].toString()), QString());
+            sec(buyukHarf(v[QStringLiteral("m")].toString().trimmed()), renkler.value(v[QStringLiteral("r")].toString()), QString());
         });
         m->addAction(icon(QStringLiteral("image")), tr("Resim Dosyasından Damga…"), this, [this, sec] {
             const QString y = QFileDialog::getOpenFileName(this, tr("Damga resmi"), QString(),
@@ -541,12 +576,13 @@ QImage MainWindow::currentStamp(QString *name)
             *name = QFileInfo(m_stampImage).completeBaseName();
         return img;
     }
+    const QString metin = expandStampTokens(m_stampText, authorName(), tab() ? tab()->suggestedName() : QString());
     QString alt;
     if (m_stampDated)
         alt = QStringLiteral("%1 • %2").arg(authorName(), QLocale(QLocale::Turkish).toString(QDateTime::currentDateTime(), QStringLiteral("dd.MM.yyyy HH:mm")));
     if (name)
-        *name = m_stampText;
-    return makeStampImage(m_stampText, m_stampColor.isValid() ? m_stampColor : QColor(0x2e, 0x7d, 0x32), alt);
+        *name = metin;
+    return makeStampImage(metin, m_stampColor.isValid() ? m_stampColor : QColor(0x2e, 0x7d, 0x32), alt);
 }
 
 QImage MainWindow::currentSignature(bool forceNew)
@@ -578,6 +614,7 @@ void MainWindow::connectCommentTab(DocumentTab *t)
             return;
         if (id)
             m_comments->markAnnot(page, id);
+        m_props->showAnnot(page, id);
         syncFormatWidgets();
     });
     connect(t, &DocumentTab::escapePressed, this, [this] { a(QStringLiteral("el"))->trigger(); });

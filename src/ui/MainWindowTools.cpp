@@ -1276,13 +1276,13 @@ void MainWindow::showToolsCenter()
     struct Kat { QString ad; QStringList ids; };
     const QList<Kat> kategoriler = {
         {tr("Düzenle"), {"metin_duzenle", "paragraf_duzenle", "bul_degistir", "resim", "metin_ekle_kalici", "nesne_duzenle"}},
-        {tr("Sayfalar"), {"birlestir_e", "bol", "sayfa_sil", "sayfa_cikar", "sayfa_tasi", "sayfa_cogalt", "sayfa_degistir", "yinelenen_bul", "ters", "sayfa_saga", "kirp", "boyutlandir", "kenar_ekle"}},
+        {tr("Sayfalar"), {"birlestir_e", "bol", "nup", "kitapcik", "poster", "sayfa_sil", "sayfa_cikar", "sayfa_tasi", "sayfa_cogalt", "sayfa_degistir", "yinelenen_bul", "ters", "sayfa_saga", "kirp", "boyutlandir", "kenar_ekle"}},
         {tr("Dönüştür"), {"aktar_word", "aktar_excel", "aktar_ppt", "aktar_resim", "aktar_metin", "aktar_html", "aktar_md", "aktar_pdfa", "aktar_resimler", "olustur", "panodan_pdf"}},
-        {tr("İyileştir"), {"optimize", "resim_sikistir", "rasterlestir", "gri", "onar", "ocr"}},
-        {tr("İşaretle"), {"filigran", "arkaplan", "ust_alt", "sayfa_no", "bates", "damga", "imza_gorsel"}},
+        {tr("İyileştir"), {"optimize", "resim_sikistir", "rasterlestir", "gri", "onar", "ocr", "toplu"}},
+        {tr("İşaretle"), {"filigran", "arkaplan", "ust_alt", "sayfa_no", "bates", "damga", "imza_gorsel", "barkod", "ek_ekle"}},
         {tr("Güvenlik"), {"parola", "parola_kaldir", "dijital_imza", "dogrula", "sertifika", "karart", "karart_ara", "karart_uygula", "meta_temizle"}},
-        {tr("Formlar"), {"alan_metin", "alan_onay", "alan_secenek", "alan_acilir", "alan_tarih", "alan_imza", "form_doldur", "form_disa", "form_ice", "form_duz"}},
-        {tr("İnceleme"), {"yorumlar_panel", "yorum_ozet", "karsilastir", "sozcuk", "erisim_denetim", "sesli", "icindekiler", "yer_imi_oto"}},
+        {tr("Formlar"), {"alan_metin", "alan_onay", "alan_secenek", "alan_acilir", "alan_tarih", "alan_imza", "form_doldur", "form_disa", "form_ice", "form_duz", "alan_betik", "sekme_sirasi", "belge_js"}},
+        {tr("İnceleme"), {"yorumlar_panel", "yorum_ozet", "karsilastir", "gorsel_karsilastir", "yazim", "sozcuk", "erisim_denetim", "sesli", "icindekiler", "yer_imi_oto"}},
     };
     QDialog d(this);
     d.setWindowTitle(tr("Araçlar Merkezi"));

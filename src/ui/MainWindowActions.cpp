@@ -30,6 +30,11 @@
 #include "core/PageMarks.h"
 #include <QTimer>
 #include "ui/MainWindow.h"
+#include "ui/SidePanels.h"
+#include "core/DocExtras.h"
+#include <QPlainTextEdit>
+#include <QTreeWidget>
+#include <QDate>
 #include "ui/Panels.h"
 #include "ui/QuickBar.h"
 #include "ui/Ribbon.h"
@@ -303,6 +308,9 @@ void MainWindow::buildActions()
 
     // ---- düzenleme, formlar, güvenlik, dönüştürme (Aşama 3-4) ----
     buildToolActions();
+
+    // ---- yerleşim, ekler, betikler, toplu işlem, yazım denetimi (Aşama A1/A2) ----
+    buildExtraActions();
 }
 
 void MainWindow::addToolsGroup(RibbonPage *p)
@@ -387,6 +395,7 @@ void MainWindow::buildRibbon()
     g->addWidget(m_zoomBox);
     g->addIconRow({A("uzaklas"), A("yakinlas"), A("genislik"), A("tam_sayfa"), A("gercek"), A("sayfa_sola"), A("sayfa_saga")});
     g->addIconRow({m_dockBookmarks->toggleViewAction(), m_dockThumbs->toggleViewAction(), A("yorumlar_panel"), A("ozellikler")});
+    g->addIconRow({A("ozellik_paneli"), A("ekler_paneli"), A("katmanlar_paneli")});
     g = p->addGroup(tr("Nesneler"));
     g->addLarge(A("metin_duzenle"));
     g->addLarge(A("nesne_duzenle"));
@@ -533,6 +542,8 @@ void MainWindow::buildRibbon()
     g->addSmall(A("form_disa"));
     g->addLarge(A("form_doldur"));
     g->addLarge(A("form_duz"));
+    g = p->addGroup(tr("Betikler"));
+    for (const char *k : {"alan_betik", "sekme_sirasi", "belge_js"}) g->addLarge(A(k));
 
     // ===================== Düzenleme =====================
     p = s->addPage(tr("Düzenleme"));
@@ -552,6 +563,11 @@ void MainWindow::buildRibbon()
     g->addLarge(A("kenar_ekle"));
     g = p->addGroup(tr("Sayfa İşaretleri"));
     for (const char *k : {"filigran", "arkaplan", "ust_alt", "bates", "sayfa_no"}) g->addLarge(A(k));
+    g = p->addGroup(tr("Yazdırma Yerleşimi"));
+    for (const char *k : {"nup", "kitapcik", "poster"}) g->addLarge(A(k));
+    g = p->addGroup(tr("Ekle"));
+    g->addLarge(A("barkod"));
+    g->addLarge(A("ek_ekle"));
 
     // ===================== Dönüştür =====================
     p = s->addPage(tr("Dönüştür"));
@@ -565,6 +581,8 @@ void MainWindow::buildRibbon()
     for (const char *k : {"aktar_metin", "aktar_html", "aktar_md", "aktar_pdfa", "aktar_resimler"}) g->addSmall(A(k));
     g = p->addGroup(tr("OCR"));
     g->addLarge(A("ocr"));
+    g = p->addGroup(tr("Toplu"));
+    g->addLarge(A("toplu"));
     g = p->addGroup(tr("Optimize"));
     g->addLarge(A("optimize"));
     g->addSmall(A("onar"));
@@ -583,8 +601,10 @@ void MainWindow::buildRibbon()
     p = s->addPage(tr("İnceleme"));
     addToolsGroup(p);
     g = p->addGroup(tr("Prova"));
+    g->addLarge(A("yazim"));
     g->addLarge(A("sozcuk"));
     g->addLarge(A("karsilastir"));
+    g->addLarge(A("gorsel_karsilastir"));
     g = p->addGroup(tr("Yorumlar"));
     for (const char *k : {"yorum_ekle", "yorum_ozellik", "yorum_sil_secili", "yorum_onceki", "yorum_sonraki", "yorumlar_panel", "yorum_ozet"})
         g->addLarge(A(k));
@@ -882,6 +902,58 @@ int MainWindow::runSelfTest(const QString &outDir, const QString &fixtureDir)
         modalYakala(QStringLiteral("08_kilavuz.png"));
         showGuide();
         kontrol(QFileInfo::exists(QDir(outDir).filePath(QStringLiteral("07_araclar_merkezi.png"))), "Araçlar Merkezi");
+        // ---- Aşama A1/A2: paneller, dinamik damga, diyaloglar ----
+        {
+            // dinamik damga
+            stampMenu();
+            m_stampImage.clear();
+            m_stampText = QStringLiteral("ONAY <<tarih>> <<kullanici>> <<dosya>>");
+            QString damgaAdi;
+            const QImage damga = currentStamp(&damgaAdi);
+            kontrol(!damga.isNull() && !damgaAdi.contains(QStringLiteral("<<")) &&
+                        damgaAdi.contains(QDate::currentDate().toString(QStringLiteral("yyyy"))), "dinamik damga alanları");
+            m_stampText = QStringLiteral("ONAYLANDI");
+            // ekler paneli
+            const QString ekDosya = QDir(outDir).filePath(QStringLiteral("ek_deneme.txt"));
+            {
+                QFile f(ekDosya);
+                f.open(QIODevice::WriteOnly);
+                f.write("ek icerigi");
+            }
+            t->run([&] { t->doc().edit("Ek ekle", [&] { attach::add(t->doc(), ekDosya, QStringLiteral("deneme")); }); });
+            bekle(500);
+            auto *ekAgac = m_attach->findChild<QTreeWidget *>();
+            kontrol(ekAgac && ekAgac->topLevelItemCount() == 1, "ekler paneli");
+            m_dockAttach->show();
+            m_dockAttach->raise();
+            bekle(200);
+            grab().save(QDir(outDir).filePath(QStringLiteral("09_ekler_paneli.png")));
+            // özellikler paneli
+            const int notId = annots::addNote(t->doc(), 0, QPointF(120, 120), QStringLiteral("özellik denemesi"), AnnotStyle());
+            t->refresh();
+            m_props->showAnnot(0, notId);
+            auto *icerik = m_props->findChild<QPlainTextEdit *>();
+            kontrol(icerik && icerik->toPlainText() == QStringLiteral("özellik denemesi"), "özellikler paneli");
+            m_dockProps->show();
+            m_dockProps->raise();
+            bekle(200);
+            grab().save(QDir(outDir).filePath(QStringLiteral("10_ozellikler_paneli.png")));
+            m_dockLayers->show();
+            m_dockLayers->raise();
+            bekle(200);
+            m_dockAttach->hide();
+            m_dockProps->hide();
+            m_dockLayers->hide();
+            // diyaloglar (açılır, ekran görüntüsü alınır, kapatılır)
+            for (const auto &[eylem, dosya] : {std::pair<const char *, const char *>{"nup", "11_nup.png"}, {"kitapcik", "12_kitapcik.png"},
+                                              {"poster", "13_poster.png"}, {"gorsel_karsilastir", "14_gorsel_karsilastir.png"},
+                                              {"barkod", "15_barkod.png"}, {"sekme_sirasi", "16_sekme_sirasi.png"},
+                                              {"belge_js", "17_belge_js.png"}, {"toplu", "18_toplu.png"}}) {
+                modalYakala(QString::fromLatin1(dosya));
+                a(QString::fromLatin1(eylem))->trigger();
+                kontrol(QFileInfo::exists(QDir(outDir).filePath(QString::fromLatin1(dosya))), eylem);
+            }
+        }
         arac("el");
         for (int i = 0; i < m_ribbon->count(); ++i) {
             m_ribbon->setCurrentIndex(i);
