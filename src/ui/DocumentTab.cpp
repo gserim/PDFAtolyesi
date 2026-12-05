@@ -1081,9 +1081,11 @@ void DocumentTab::editTextAt(int page, QPointF pos, bool paragraph)
                              {Field::Choice, QStringLiteral("a"), tr("Yazı tipi"), aile,
                               {tr("Tırnaksız (sans)"), tr("Tırnaklı (serif)"), tr("Sabit genişlik")}},
                              {Field::Check, QStringLiteral("k"), tr("Kalın"), b.bold},
-                             {Field::Check, QStringLiteral("i"), tr("İtalik"), b.italic}},
-                            tr("Özgün yazı tipi belgede yalnızca kullanılan harfleri içerdiği için yeni metin seçilen "
-                               "standart yazı tipiyle yazılır. Özgün yazı tipi: %1").arg(b.fontName.isEmpty() ? tr("bilinmiyor") : b.fontName),
+                             {Field::Check, QStringLiteral("i"), tr("İtalik"), b.italic},
+                             {Field::Check, QStringLiteral("o"), tr("Özgün yazı tipini koru (mümkünse)"), !b.fontRes.isEmpty()}},
+                            tr("Özgün yazı tipi: %1. \"Özgün yazı tipini koru\" açıkken, yeni metindeki tüm harfler bu yazı tipinde "
+                               "varsa metin aynı yazı tipiyle yazılır; eksik harf varsa ya da kalın/italik/yazı tipi ailesini "
+                               "değiştirirseniz seçilen standart yazı tipi kullanılır.").arg(b.fontName.isEmpty() ? tr("bilinmiyor") : b.fontName),
                             520);
     if (v.isEmpty())
         return;
@@ -1096,8 +1098,11 @@ void DocumentTab::editTextAt(int page, QPointF pos, bool paragraph)
     y.mono = sa == tr("Sabit genişlik");
     y.bold = v[QStringLiteral("k")].toBool();
     y.italic = v[QStringLiteral("i")].toBool();
+    y.keepFont = v[QStringLiteral("o")].toBool();
     y.rect = QRectF();
-    run([&] { edit::replaceTextBlock(*m_doc, b, y); }, tr("Metin güncellendi."));
+    edit::ReplaceReport rapor;
+    if (run([&] { rapor = edit::replaceTextBlock(*m_doc, b, y); }))
+        emit status(rapor.note.isEmpty() ? tr("Metin güncellendi.") : tr("Metin güncellendi. %1").arg(rapor.note), 7000);
 }
 
 bool DocumentTab::handleEditRect(int page, QRectF rect, bool clicked)

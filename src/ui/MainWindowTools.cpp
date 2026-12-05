@@ -218,12 +218,14 @@ void MainWindow::buildToolActions()
                                 {{Field::Text, QStringLiteral("bul"), tr("Aranan"), m_findEdit->text()},
                                  {Field::Text, QStringLiteral("yeni"), tr("Yerine"), QString()},
                                  sayfaAlani()},
-                                tr("Sayfadaki metin yerinde değiştirilir; yeni metin benzer boyut ve renkte, standart yazı tipiyle yazılır."));
+                                tr("Sayfadaki metin yerinde değiştirilir. Yeni harfler özgün yazı tipinde varsa özgün yazı tipiyle, yoksa benzer boyut ve "
+                                   "renkte standart yazı tipiyle yazılır."));
         if (v.isEmpty() || v[QStringLiteral("bul")].toString().isEmpty())
             return;
-        int n = 0;
-        if (T()->run([&] { n = edit::findReplace(T()->doc(), v[QStringLiteral("bul")].toString(), v[QStringLiteral("yeni")].toString(), askPages(v)); }))
-            showStatus(n ? tr("%1 yer değiştirildi.").arg(n) : tr("'%1' bulunamadı.").arg(v[QStringLiteral("bul")].toString()), 6000);
+        int n = 0, korunan = 0;
+        if (T()->run([&] { n = edit::findReplace(T()->doc(), v[QStringLiteral("bul")].toString(), v[QStringLiteral("yeni")].toString(), askPages(v), &korunan); }))
+            showStatus(n ? tr("%1 yer değiştirildi (%2 yerde özgün yazı tipi korundu).").arg(n).arg(korunan)
+                         : tr("'%1' bulunamadı.").arg(v[QStringLiteral("bul")].toString()), 6000);
     });
 
     // ---------------- formlar ----------------

@@ -55,6 +55,9 @@ struct TextBlock {
     QString fontName;
     bool bold = false, italic = false, serif = false, mono = false;
     double baseline = 0;        // ilk satırın taban çizgisi (y)
+    double lineSpacing = 0;     // satır aralığı (pt); 0 = bilinmiyor
+    QByteArray fontRes;         // sayfa kaynaklarındaki yazı tipi adı (boşsa bulunamadı)
+    bool keepFont = true;       // mümkünse özgün yazı tipiyle yaz
     bool singleLine = true;
     bool valid() const { return page >= 0 && !text.isEmpty(); }
 };
@@ -62,11 +65,18 @@ struct TextBlock {
 TextBlock textBlockAt(const Document &doc, int page, QPointF pos, bool paragraph);
 // Bölgedeki metni (yalnızca metni) kaldırır
 void removeText(Document &doc, int page, const QRectF &rect);
-void replaceTextBlock(Document &doc, const TextBlock &old, const TextBlock &updated);
+struct ReplaceReport {
+    bool fontKept = false;      // özgün yazı tipi kullanıldı
+    QString note;               // kullanıcıya bilgi (neden korunamadığı vb.)
+};
+ReplaceReport replaceTextBlock(Document &doc, const TextBlock &old, const TextBlock &updated);
+// Özgün yazı tipiyle yazılabilir mi? (metindeki tüm harfler yazı tipinde var mı) — eksik harfleri döndürür
+bool canKeepFont(const Document &doc, const TextBlock &old, const QString &text, QString *missing = nullptr);
 // Alandaki içeriği sil (Nesneleri Düzenle)
 void deleteContent(Document &doc, int page, const QRectF &rect, bool text, bool images, bool graphics);
 // Bul ve değiştir: değiştirilen yer sayısı
-int findReplace(Document &doc, const QString &find, const QString &replacement, const QList<int> &pages = {});
+// keptCount: özgün yazı tipiyle yazılan yer sayısı (isteğe bağlı)
+int findReplace(Document &doc, const QString &find, const QString &replacement, const QList<int> &pages = {}, int *keptCount = nullptr);
 
 // ---- başlıklar ve içindekiler ----
 std::vector<OutlineItem> headingsOutline(const Document &doc, int maxLevels = 3);

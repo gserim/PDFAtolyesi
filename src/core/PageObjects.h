@@ -34,6 +34,9 @@ struct Object {
 
 QList<Object> list(const Document &doc, int page);
 // Konumdaki en üstteki görünür nesne; yoksa -1
+// Sayfa içerik akışının tamamı (birleştirilmiş) ve yazma (çağıran doc.edit içinde olmalı)
+QByteArray pageContent(const Document &doc, int page);
+void setPageContent(Document &doc, int page, const QByteArray &content);
 QRectF bounds(const Document &doc, int page, int index);
 int hitTest(const Document &doc, int page, QPointF pos, double tolerance = 2);
 // Sayfa koordinatındaki dikdörtgen içinde tamamen kalan görünür nesneler

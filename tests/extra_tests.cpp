@@ -12,6 +12,7 @@
 #include "core/DocExtras.h"
 #include "core/Document.h"
 #include "core/Editing.h"
+#include <algorithm>
 #include "core/Layout.h"
 #include "core/PageMarks.h"
 #include "core/PageObjects.h"
@@ -628,6 +629,66 @@ int main(int argc, char **argv)
                 Document od2;
                 od2.open(kay);
                 KONTROL(qAbs(objects::list(od2, 0)[4].bbox.left() - 150) < 1);
+            }
+        }
+
+        // ---- B2: yazı tipi koruma ----
+        {
+            Document fd;
+            fd.open(fix + "/ornek.pdf");
+            const QString m0 = fd.pageText(0);
+            std::fprintf(stderr, "B2 sayfa metni: %s\n", qPrintable(m0.left(80).replace('\n', '|')));
+            // ilk satır
+            edit::TextBlock tb;
+            for (QPointF p : {QPointF(80, 90), QPointF(80, 100), QPointF(80, 110), QPointF(80, 120), QPointF(80, 130), QPointF(80, 150)}) {
+                tb = edit::textBlockAt(fd, 0, p, false);
+                if (tb.valid()) break;
+            }
+            KONTROL(tb.valid());
+            if (tb.valid()) {
+                std::fprintf(stderr, "B2 blok: '%s' font=%s res=%s boyut=%.1f\n", qPrintable(tb.text), qPrintable(tb.fontName), tb.fontRes.constData(), tb.fontSize);
+                KONTROL(!tb.fontRes.isEmpty());
+                // aynı harflerle yeni metin: özgün yazı tipi korunmalı
+                QString yeniMetin = tb.text;
+                std::reverse(yeniMetin.begin(), yeniMetin.end());
+                if (qEnvironmentVariableIsSet("B2_PNG")) fd.render(0, 2.0).copy(0, 0, 900, 300).save("/tmp/b2_once.png");
+                edit::TextBlock y = tb;
+                y.text = yeniMetin;
+                y.rect = QRectF();
+                QString eksik;
+                const bool kk = edit::canKeepFont(fd, tb, yeniMetin, &eksik);
+                std::fprintf(stderr, "B2 canKeep=%d eksik='%s'\n", kk, qPrintable(eksik));
+                KONTROL(kk);
+                auto rap = edit::replaceTextBlock(fd, tb, y);
+                KONTROL(rap.fontKept);
+                if (qEnvironmentVariableIsSet("B2_PNG")) fd.render(0, 2.0).copy(0, 0, 900, 300).save("/tmp/b2_sonra.png");
+                KONTROL(fd.pageText(0).contains(yeniMetin));
+                // aynı yazı tipi: yeni yazı tipi kaynağı eklenmedi
+                edit::TextBlock tb2 = edit::textBlockAt(fd, 0, QPointF(tb.rect.left() + 3, tb.baseline - 3), false);
+                KONTROL(tb2.valid() && tb2.fontName == tb.fontName);
+                fd.undo();
+                KONTROL(fd.pageText(0).contains(tb.text));
+                // olmayan harf: standart yazı tipine döner, metin yine de yazılır
+                edit::TextBlock z = tb;
+                z.text = tb.text + QStringLiteral(" 中文");
+                z.rect = QRectF();
+                QString eks;
+                KONTROL(!edit::canKeepFont(fd, tb, z.text, &eks) && !eks.isEmpty());
+                auto rap2 = edit::replaceTextBlock(fd, tb, z);
+                KONTROL(!rap2.fontKept && !rap2.note.isEmpty());
+                KONTROL(fd.pageText(0).contains(tb.text));
+                fd.undo();
+                // bul-değiştir
+                int korunan = 0;
+                const QString ilkSoz = tb.text.section(' ', 0, 0);
+                if (ilkSoz.size() >= 3) {
+                    QString ters = ilkSoz;
+                    std::reverse(ters.begin(), ters.end());
+                    const int n = edit::findReplace(fd, ilkSoz, ters, {0}, &korunan);
+                    KONTROL(n >= 1 && korunan >= 1);
+                    KONTROL(fd.pageText(0).contains(ters));
+                    fd.undo();
+                }
             }
         }
     } catch (const std::exception &e) {

@@ -650,6 +650,18 @@ QList<Object> list(const Document &doc, int page)
     return r;
 }
 
+QByteArray pageContent(const Document &doc, int page)
+{
+    SayfaTut s(doc, page);
+    return icerikYukle(s.p);
+}
+
+void setPageContent(Document &doc, int page, const QByteArray &content)
+{
+    SayfaTut s(doc, page);
+    icerikYaz(s.p, content);
+}
+
 QRectF bounds(const Document &doc, int page, int index)
 {
     const Analiz &a = analiz(doc, page);
