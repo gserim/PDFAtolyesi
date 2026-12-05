@@ -104,9 +104,21 @@ $MuInst = Join-Path $Deps "mupdf-install-$MuPdfVersion"
 if (-not (Test-Path (Join-Path $MuInst "lib\libmupdf.lib"))) {
     if (-not (Test-Path $MuSrc)) {
         Adim "MuPDF $MuPdfVersion indiriliyor"
-        git clone --depth 1 --branch $MuPdfVersion --recurse-submodules --shallow-submodules `
+        git clone --depth 1 --branch $MuPdfVersion `
             https://github.com/ArtifexSoftware/mupdf.git $MuSrc
         if ($LASTEXITCODE -ne 0) { throw "MuPDF indirilemedi." }
+    }
+    # Alt modüller tek tek indirilir: sığ (--depth 1) indirme bir modülde başarısız olursa o modül tam indirilir.
+    $modYollari = @(git -C $MuSrc config --file .gitmodules --get-regexp "^submodule\..*\.path$" |
+        ForEach-Object { ($_ -split " ", 2)[1] })
+    foreach ($m in $modYollari) {
+        Adim "Alt modül: $m"
+        git -C $MuSrc submodule update --init --depth 1 -- $m
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Sığ indirme olmadı, tam indiriliyor: $m" -ForegroundColor Yellow
+            git -C $MuSrc submodule update --init -- $m
+            if ($LASTEXITCODE -ne 0) { throw "Alt modül indirilemedi: $m" }
+        }
     }
     Adim "MuPDF derleniyor (ilk seferde 10-20 dakika sürer)"
     # Qt uygulamaları DLL çalışma zamanı (/MD) kullanır; MuPDF de aynısıyla derlenmeli.
