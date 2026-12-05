@@ -833,7 +833,12 @@ Report autoTag(Document &doc, const Options &opt, const std::function<bool(int, 
         auto etiketAdi = [&](const Birim &b) -> QByteArray {
             if (b.sus)
                 return "Artifact";
-            return dugumler[b.dugum].tag == "Figure" ? "Figure" : (dugumler[b.dugum].tag.startsWith('H') && dugumler[b.dugum].tag.size() == 2 ? dugumler[b.dugum].tag : "P");
+            const QByteArray &t = dugumler[b.dugum].tag;
+            if (t == "Figure")
+                return QByteArray("Figure");
+            if (t.startsWith('H') && t.size() == 2)
+                return t;
+            return QByteArray("P");
         };
         for (int i = 0; i < birimler.size(); ++i) {
             const Birim &b = birimler[i];
