@@ -417,6 +417,27 @@ void Document::edit(const char *name, const std::function<void()> &fn)
     bump();
 }
 
+void Document::scratch(const std::function<void()> &fn) const
+{
+    requirePdf();
+    fz_context *c = ctx();
+    if (!m_journal) {
+        fn();
+        return;
+    }
+    muCall(c, [&] { pdf_begin_operation(c, m_pdf, "scratch"); });
+    try {
+        fn();
+    } catch (...) {
+        try {
+            muCall(c, [&] { pdf_abandon_operation(c, m_pdf); });
+        } catch (...) {
+        }
+        throw;
+    }
+    muCall(c, [&] { pdf_abandon_operation(c, m_pdf); });
+}
+
 // MuPDF her kayıtta journal'a "Save document" adımı ekler; kullanıcıya gösterilmez.
 bool Document::isSaveStep(int step) const
 {

@@ -39,6 +39,7 @@ add_library(pdfcore STATIC
     src/core/Spell.cpp
     src/core/ScanClean.cpp
     src/core/Scanner.cpp
+    src/core/PageObjects.cpp
 )
 # MuPDF Tesseract ile derlendiyse OCR açılır (Windows çözümü varsayılan olarak içerir)
 if(WIN32)

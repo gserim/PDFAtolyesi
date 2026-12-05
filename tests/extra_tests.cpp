@@ -14,6 +14,7 @@
 #include "core/Editing.h"
 #include "core/Layout.h"
 #include "core/PageMarks.h"
+#include "core/PageObjects.h"
 #include "core/PageOps.h"
 #include "core/ScanClean.h"
 #include <QPainter>
@@ -524,6 +525,110 @@ int main(int argc, char **argv)
             KONTROL(td.pageCount() == 3);
             td.undo();
             KONTROL(td.pageText(0).contains(QStringLiteral("Başlık 1")));
+        }
+
+        // ---- B1: sayfa nesneleri ----
+        {
+            const QByteArray akis =
+                "q 1 0 0 rg 100 600 100 50 re f Q\n"
+                "q 0 0 1 RG 3 w 300 600 m 400 700 l S Q\n"
+                "BT /F1 24 Tf 100 500 Td (Merhaba) Tj ET\n"
+                "q 80 0 0 80 100 300 cm /Im1 Do Q\n"
+                "0 1 0 rg 50 50 40 40 re f\n";
+            QByteArray pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+                             "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+                             "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</Im1 6 0 R>>>>>>endobj\n"
+                             "4 0 obj<</Length " + QByteArray::number(akis.size()) + ">>stream\n" + akis + "\nendstream endobj\n"
+                             "5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+                             "6 0 obj<</Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Length 12>>stream\n"
+                             "\xff\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\x00\nendstream endobj\n"
+                             "trailer<</Root 1 0 R/Size 7>>\n%%EOF\n";
+            Document od;
+            od.open(yaz(tmp.filePath(QStringLiteral("nesne.pdf")), pdf));
+            auto liste = objects::list(od, 0);
+            KONTROL(liste.size() == 5);
+            if (liste.size() == 5) {
+                KONTROL(liste[0].kind == objects::Kind::Path);
+                KONTROL(liste[2].kind == objects::Kind::Text);
+                KONTROL(liste[3].kind == objects::Kind::Image);
+                KONTROL(liste[0].fill == QColor(255, 0, 0));
+                // dikdörtgen: x 100..200, y (üstten) 792-650=142 .. 192
+                KONTROL(qAbs(liste[0].bbox.left() - 100) < 1 && qAbs(liste[0].bbox.width() - 100) < 1);
+                KONTROL(qAbs(liste[0].bbox.top() - 142) < 1 && qAbs(liste[0].bbox.height() - 50) < 1);
+                KONTROL(qAbs(liste[3].bbox.width() - 80) < 1 && qAbs(liste[3].bbox.height() - 80) < 1);
+                KONTROL(liste[2].bbox.width() > 60);
+                KONTROL(objects::hitTest(od, 0, QPointF(150, 160)) == 0);
+                KONTROL(objects::hitTest(od, 0, QPointF(5, 5)) == -1);
+                KONTROL(objects::inRect(od, 0, QRectF(90, 130, 130, 80)).contains(0));
+                // taşı
+                objects::transform(od, 0, {0}, QTransform::fromTranslate(50, 20));
+                auto l2 = objects::list(od, 0);
+                KONTROL(l2.size() == 5);
+                KONTROL(qAbs(l2[0].bbox.left() - 150) < 1 && qAbs(l2[0].bbox.top() - 162) < 1);
+                od.undo();
+                KONTROL(qAbs(objects::list(od, 0)[0].bbox.left() - 100) < 1);
+                // ölçekle (resim, kendi merkezi etrafında 2x)
+                {
+                    const QRectF r = objects::list(od, 0)[3].bbox;
+                    QTransform t;
+                    t.translate(r.center().x(), r.center().y());
+                    t.scale(2, 2);
+                    t.translate(-r.center().x(), -r.center().y());
+                    objects::transform(od, 0, {3}, t);
+                    const QRectF r2 = objects::list(od, 0)[3].bbox;
+                    KONTROL(qAbs(r2.width() - 160) < 1.5 && qAbs(r2.center().x() - r.center().x()) < 1.5);
+                    od.undo();
+                }
+                // sil
+                objects::remove(od, 0, {1});
+                KONTROL(objects::list(od, 0).size() == 4);
+                od.undo();
+                // sıra: kırmızı dikdörtgeni en öne al
+                objects::reorder(od, 0, {0}, objects::Order::Front);
+                auto l3 = objects::list(od, 0);
+                KONTROL(l3.size() == 5);
+                KONTROL(l3.last().kind == objects::Kind::Path && qAbs(l3.last().bbox.left() - 100) < 1 && l3.last().fill == QColor(255, 0, 0));
+                od.undo();
+                // en arkaya (yeşil kare)
+                objects::reorder(od, 0, {4}, objects::Order::Back);
+                auto l4 = objects::list(od, 0);
+                KONTROL(l4.first().fill == QColor(0, 255, 0) && qAbs(l4.first().bbox.left() - 50) < 1);
+                od.undo();
+                // çoğalt
+                auto yeni = objects::duplicate(od, 0, {0}, 30, 30);
+                auto l5 = objects::list(od, 0);
+                KONTROL(l5.size() == 6);
+                KONTROL(yeni.size() == 1);
+                if (yeni.size() == 1 && yeni[0] < l5.size())
+                    KONTROL(qAbs(l5[yeni[0]].bbox.left() - 130) < 1);
+                od.undo();
+                // renk
+                objects::setColors(od, 0, {0}, QColor(0, 0, 255), QColor());
+                KONTROL(objects::list(od, 0)[0].fill == QColor(0, 0, 255));
+                od.undo();
+                // saydamlık
+                objects::setOpacity(od, 0, {0}, 0.5);
+                KONTROL(objects::list(od, 0).size() == 5);
+                const QImage soluk = od.render(0, 1.0);
+                od.undo();
+                const QImage tam = od.render(0, 1.0);
+                KONTROL(soluk.pixelColor(150, 160) != tam.pixelColor(150, 160));
+                // resim değiştir ve dışa aktar
+                QImage yr(10, 10, QImage::Format_RGB32);
+                yr.fill(Qt::blue);
+                objects::replaceImage(od, 0, 3, yr);
+                const QImage dis = objects::extractImage(od, 0, 3);
+                KONTROL(!dis.isNull() && dis.width() == 10);
+                KONTROL(od.render(0, 1.0).pixelColor(140, 792 - 340) == QColor(0, 0, 255));
+                od.undo();
+                // kaydet / yeniden aç
+                objects::transform(od, 0, {4}, QTransform::fromTranslate(100, 0));
+                const QString kay = tmp.filePath(QStringLiteral("nesne2.pdf"));
+                od.save(kay);
+                Document od2;
+                od2.open(kay);
+                KONTROL(qAbs(objects::list(od2, 0)[4].bbox.left() - 150) < 1);
+            }
         }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "İSTİSNA: %s\n", e.what());

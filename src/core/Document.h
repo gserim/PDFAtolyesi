@@ -83,6 +83,10 @@ public:
 
     // ---- değişiklik ve geçmiş ----
     void edit(const char *name, const std::function<void()> &fn);
+    // Geçici çalışma alanı: fn içinde belgeye eklenen nesneler (ör. analiz için geçici akış) atılır,
+    // geçmişe ve değişiklik durumuna işlenmez. edit() içinde çağrılmamalıdır.
+    void scratch(const std::function<void()> &fn) const;
+    bool journaled() const { return m_journal; }
     bool canUndo() const;
     bool canRedo() const;
     QString undoName() const;
