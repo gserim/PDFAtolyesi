@@ -8,6 +8,8 @@
 #include "core/Annotations.h"
 #include "core/Batch.h"
 #include "core/Barcode.h"
+#include "core/Convert.h"
+#include "core/Reflow.h"
 #include "core/Forms.h"
 #include "core/DocExtras.h"
 #include "core/Document.h"
@@ -690,6 +692,76 @@ int main(int argc, char **argv)
                     fd.undo();
                 }
             }
+        }
+
+        // ---- B3: dönüştürme kalitesi ----
+        {
+            auto zipOku = [&](const QString &yol, const QString &girdi) {
+                QByteArray sonuc;
+                fz_archive *ar = nullptr;
+                fz_buffer *b = nullptr;
+                const QByteArray y = yol.toUtf8(), g = girdi.toUtf8();
+                try {
+                    muCall([&] {
+                        ar = fz_open_archive(ctx(), y.constData());
+                        if (fz_has_archive_entry(ctx(), ar, g.constData())) {
+                            b = fz_read_archive_entry(ctx(), ar, g.constData());
+                            unsigned char *v = nullptr;
+                            const size_t n = fz_buffer_storage(ctx(), b, &v);
+                            sonuc = QByteArray(reinterpret_cast<const char *>(v), qsizetype(n));
+                        }
+                    });
+                } catch (...) {
+                }
+                fz_drop_buffer(ctx(), b);
+                fz_drop_archive(ctx(), ar);
+                return sonuc;
+            };
+            Document md;
+            md.open(fix + "/mizanpaj.pdf");
+            auto rf = reflow::analyze(md, {});
+            KONTROL(rf.pages.size() == 3);
+            int basliklar = 0, maddeler = 0, numaralar = 0, tablolar = 0, resimler = 0;
+            for (const auto &pg : rf.pages)
+                for (const auto &bl : pg.blocks) {
+                    if (bl.type == reflow::Block::Paragraph) {
+                        if (bl.para.headingLevel) ++basliklar;
+                        if (bl.para.list == reflow::ListKind::Bullet) ++maddeler;
+                        if (bl.para.list == reflow::ListKind::Number) ++numaralar;
+                    } else if (bl.type == reflow::Block::TableBlock) {
+                        ++tablolar;
+                        KONTROL(bl.table.rows() == 4 && bl.table.cols() == 3);
+                        KONTROL(bl.table.grid()[1][2] == QStringLiteral("12,50"));
+                    } else ++resimler;
+                }
+            KONTROL(basliklar >= 4);
+            KONTROL(maddeler == 3 && numaralar == 3);
+            KONTROL(tablolar == 1 && resimler == 1);
+            KONTROL(!rf.header.isEmpty() && !rf.footer.isEmpty());
+            // Word
+            const QString dx = tmp.filePath(QStringLiteral("mizanpaj_out.docx"));
+            convert::exportWord(md, dx);
+            const QByteArray belge = zipOku(dx, QStringLiteral("word/document.xml"));
+            KONTROL(belge.contains("Heading1") && belge.contains("<w:tbl>") && belge.contains("<w:numPr>") && belge.contains("<w:drawing>"));
+            KONTROL(!zipOku(dx, QStringLiteral("word/header1.xml")).isEmpty() && zipOku(dx, QStringLiteral("word/footer1.xml")).contains("PAGE"));
+            KONTROL(zipOku(dx, QStringLiteral("word/numbering.xml")).contains("w:abstractNum"));
+            // Excel
+            const QString xl = tmp.filePath(QStringLiteral("mizanpaj_out.xlsx"));
+            convert::exportExcel(md, xl);
+            const QByteArray sayfa1 = zipOku(xl, QStringLiteral("xl/worksheets/sheet1.xml"));
+            KONTROL(sayfa1.contains("<v>12.5</v>") && sayfa1.contains("Ürün"));
+            // PowerPoint
+            const QString px = tmp.filePath(QStringLiteral("mizanpaj_out.pptx"));
+            convert::exportPowerPoint(md, px);
+            const QByteArray slayt1 = zipOku(px, QStringLiteral("ppt/slides/slide1.xml"));
+            KONTROL(slayt1.contains("txBox=\"1\"") && slayt1.contains("<a:tbl>") && slayt1.contains("Yıllık Rapor"));
+            // eski görünüm modları hâlâ çalışır
+            const QString dx2 = tmp.filePath(QStringLiteral("mizanpaj_layout.docx"));
+            convert::exportWord(md, dx2, QStringLiteral("docx"), {}, convert::WordMode::Layout);
+            KONTROL(!zipOku(dx2, QStringLiteral("word/document.xml")).isEmpty());
+            const QString px2 = tmp.filePath(QStringLiteral("mizanpaj_resim.pptx"));
+            convert::exportPowerPoint(md, px2, 100, {}, false);
+            KONTROL(!zipOku(px2, QStringLiteral("ppt/slides/slide1.xml")).contains("txBox"));
         }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "İSTİSNA: %s\n", e.what());

@@ -19,6 +19,7 @@
 
 #include "core/Annotations.h"
 #include "core/Document.h"
+#include "core/Reflow.h"
 #include "core/Editing.h"
 #include "core/PageMarks.h"
 
@@ -289,8 +290,12 @@ void exportMarkdown(const Document &doc, const QString &path)
     dosyayaYaz(path, md.trimmed().toUtf8() + "\n");
 }
 
-void exportWord(const Document &doc, const QString &path, const QString &format, const Progress &p)
+void exportWord(const Document &doc, const QString &path, const QString &format, const Progress &p, WordMode mode, const QList<int> &pages)
 {
+    if (mode == WordMode::Editable && format.compare(QLatin1String("docx"), Qt::CaseInsensitive) == 0) {
+        exportWordEditable(doc, path, p, pages);
+        return;
+    }
     fz_context *c = C();
     const QString gecici = path + QStringLiteral(".yaziliyor");
     const QByteArray y = gecici.toUtf8(), f = format.toLower().toLatin1();
@@ -459,8 +464,10 @@ bool sayiMi(const QString &s, double &v)
 }
 } // namespace
 
-void exportExcel(const Document &doc, const QString &path, const QList<int> &pages)
+void exportExcel(const Document &doc, const QString &path, const QList<int> &pages, ExcelMode mode)
 {
+    if (mode == ExcelMode::Tables && exportExcelTables(doc, path, pages))
+        return;
     const QList<int> l = tumu(doc, pages);
     Zip z(path);
     QString turler = QStringLiteral(
@@ -556,7 +563,7 @@ void exportExcel(const Document &doc, const QString &path, const QList<int> &pag
 
 // ================================================================ PowerPoint
 
-void exportPowerPoint(const Document &doc, const QString &path, int dpi, const Progress &p)
+void exportPowerPoint(const Document &doc, const QString &path, int dpi, const Progress &p, bool editable)
 {
     const qint64 EMU = 12700;   // 1 punto
     const QSizeF ilk = doc.pageSize(0);
@@ -583,13 +590,22 @@ void exportPowerPoint(const Document &doc, const QString &path, int dpi, const P
     QString kimlikler, sunumIliski = QStringLiteral(
         "<Relationship Id=\"rId1\" Type=\"%1/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>"
         "<Relationship Id=\"rId2\" Type=\"%1/theme\" Target=\"theme/theme1.xml\"/>").arg(rels);
+    reflow::Result duzen;
+    if (editable) {
+        reflow::Options ro;
+        ro.images = false;
+        ro.headersFooters = false;     // slaytlarda her sayfa olduğu gibi kalır
+        duzen = reflow::analyze(doc, {}, ro);
+    }
     for (int i = 0; i < n; ++i) {
         if (p && !p(i, n))
             throw MuError("İptal edildi.");
         const QSizeF ps = doc.pageSize(i);
-        QImage img = doc.render(i, dpi / 72.0, true);
         QByteArray resim;
-        {
+        if (editable && i < duzen.pages.size()) {
+            resim = slaytArkaPlani(doc, duzen.pages[i], dpi);
+        } else {
+            QImage img = doc.render(i, dpi / 72.0, true);
             QBuffer b(&resim);
             b.open(QIODevice::WriteOnly);
             img.save(&b, "JPEG", 88);
@@ -599,13 +615,15 @@ void exportPowerPoint(const Document &doc, const QString &path, int dpi, const P
         const double olcek = qMin(double(sw) / (ps.width() * EMU), double(sh) / (ps.height() * EMU));
         const qint64 w = qint64(ps.width() * EMU * olcek), h = qint64(ps.height() * EMU * olcek);
         const qint64 x = (sw - w) / 2, y = (sh - h) / 2;
+        const QString sekiller = editable && i < duzen.pages.size()
+                                     ? slaytSekilleri(duzen.pages[i], olcek, double(x), double(y), 10) : QString();
         const QString slayt = QString::fromLatin1(XML_BAS) + QStringLiteral(
             "<p:sld %1><p:cSld><p:spTree>%2"
             "<p:pic><p:nvPicPr><p:cNvPr id=\"2\" name=\"Sayfa %3\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>"
             "<p:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>"
             "<p:spPr><a:xfrm><a:off x=\"%4\" y=\"%5\"/><a:ext cx=\"%6\" cy=\"%7\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>"
-            "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
-            .arg(ns, bosAgac).arg(i + 1).arg(x).arg(y).arg(w).arg(h);
+            "%8</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
+            .arg(ns, bosAgac).arg(i + 1).arg(x).arg(y).arg(w).arg(h).arg(sekiller);
         z.ekle(QStringLiteral("ppt/slides/slide%1.xml").arg(i + 1), slayt.toUtf8());
         z.ekle(QStringLiteral("ppt/slides/_rels/slide%1.xml.rels").arg(i + 1), (QString::fromLatin1(XML_BAS) + QStringLiteral(
             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"

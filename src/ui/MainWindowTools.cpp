@@ -723,21 +723,51 @@ void MainWindow::buildToolActions()
         if (y.isEmpty())
             return;
         const QString bicim = y.endsWith(QLatin1String(".odt"), Qt::CaseInsensitive) ? QStringLiteral("odt") : QStringLiteral("docx");
-        if (runWithProgress(tr("Word belgesine dönüştürülüyor…"), [&](auto &p) { convert::exportWord(T()->doc(), y, bicim, p); }))
+        convert::WordMode kip = convert::WordMode::Editable;
+        if (bicim == QLatin1String("docx")) {
+            const QString duzenlenebilir = tr("Düzenlenebilir (paragraf, başlık, liste, tablo)");
+            const QString sadik = tr("Sayfa görünümüne sadık (metin kutuları)");
+            QVariantMap v = askForm(this, tr("Word'e Dönüştür"),
+                                    {{Field::Choice, QStringLiteral("kip"), tr("Dönüştürme biçimi"), duzenlenebilir, {duzenlenebilir, sadik}}},
+                                    tr("Düzenlenebilir biçim metni gerçek paragraf, başlık, madde işareti, tablo ve resim olarak kurar; "
+                                       "sayfa görünümüne sadık biçim her satırı sayfadaki yerinde tutar ama düzenlemesi zordur."), 560);
+            if (v.isEmpty())
+                return;
+            kip = v[QStringLiteral("kip")].toString() == sadik ? convert::WordMode::Layout : convert::WordMode::Editable;
+        }
+        if (runWithProgress(tr("Word belgesine dönüştürülüyor…"), [&](auto &p) { convert::exportWord(T()->doc(), y, bicim, p, kip); }))
             openResult(y, tr("Word belgesi oluşturuldu. Taranmış sayfalar için önce OCR uygulayın."));
     }, {}, true, QColor(0x2b, 0x57, 0x9a));
     act(QStringLiteral("aktar_excel"), tr("Excel'e"), QStringLiteral("file-excel"), [this, T] {
         const QString y = saveTarget(tr("Excel çalışma kitabı olarak kaydet"), QStringLiteral(".xlsx"), tr("Excel (*.xlsx)"));
         if (y.isEmpty())
             return;
-        if (runWithProgress(tr("Excel'e dönüştürülüyor…"), [&](auto &) { convert::exportExcel(T()->doc(), y); }))
-            openResult(y, tr("Excel dosyası oluşturuldu (her sayfa ayrı çalışma sayfası)."));
+        const QString tablo = tr("Tablolar (önerilen): her tablo bir çalışma sayfası");
+        const QString sayfa = tr("Sayfa başına bir çalışma sayfası");
+        QVariantMap v = askForm(this, tr("Excel'e Dönüştür"),
+                                {{Field::Choice, QStringLiteral("kip"), tr("Dönüştürme biçimi"), tablo, {tablo, sayfa}}},
+                                tr("Tablo biçiminde çizgili ve çizgisiz tablolar bulunur; sayfalara yayılan tablolar birleştirilir, "
+                                   "sayılar sayı olarak yazılır. Tablo bulunamazsa sayfa başına çıktı verilir."), 560);
+        if (v.isEmpty())
+            return;
+        const auto kip = v[QStringLiteral("kip")].toString() == sayfa ? convert::ExcelMode::PerPage : convert::ExcelMode::Tables;
+        if (runWithProgress(tr("Excel'e dönüştürülüyor…"), [&](auto &) { convert::exportExcel(T()->doc(), y, {}, kip); }))
+            openResult(y, tr("Excel dosyası oluşturuldu."));
     }, {}, true, QColor(0x21, 0x73, 0x46));
     act(QStringLiteral("aktar_ppt"), tr("PowerPoint'e"), QStringLiteral("file-powerpoint"), [this, T] {
         const QString y = saveTarget(tr("PowerPoint sunusu olarak kaydet"), QStringLiteral(".pptx"), tr("PowerPoint (*.pptx)"));
         if (y.isEmpty())
             return;
-        if (runWithProgress(tr("PowerPoint'e dönüştürülüyor…"), [&](auto &p) { convert::exportPowerPoint(T()->doc(), y, 150, p); }))
+        const QString duz = tr("Düzenlenebilir (metin kutuları ve tablolar)");
+        const QString resim = tr("Yalnızca resim (her sayfa tek resim)");
+        QVariantMap v = askForm(this, tr("PowerPoint'e Dönüştür"),
+                                {{Field::Choice, QStringLiteral("kip"), tr("Dönüştürme biçimi"), duz, {duz, resim}}},
+                                tr("Düzenlenebilir biçimde sayfanın görünümü (metin silinmiş) arka plan olarak kalır; metinler ve tablolar "
+                                   "üstte düzenlenebilir kutular olarak yer alır."), 560);
+        if (v.isEmpty())
+            return;
+        const bool duzenlenebilir = v[QStringLiteral("kip")].toString() == duz;
+        if (runWithProgress(tr("PowerPoint'e dönüştürülüyor…"), [&](auto &p) { convert::exportPowerPoint(T()->doc(), y, 150, p, duzenlenebilir); }))
             openResult(y, tr("PowerPoint sunusu oluşturuldu (her sayfa bir slayt)."));
     }, {}, true, QColor(0xc4, 0x3e, 0x1c));
     act(QStringLiteral("aktar_resim"), tr("Resim(ler)e Aktar"), QStringLiteral("file-image"), [this, T] {

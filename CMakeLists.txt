@@ -40,6 +40,8 @@ add_library(pdfcore STATIC
     src/core/ScanClean.cpp
     src/core/Scanner.cpp
     src/core/PageObjects.cpp
+    src/core/Reflow.cpp
+    src/core/OfficeExport.cpp
 )
 # MuPDF Tesseract ile derlendiyse OCR açılır (Windows çözümü varsayılan olarak içerir)
 if(WIN32)
@@ -103,6 +105,10 @@ if(PDFATOLYESI_TESTS)
     target_link_libraries(core_tests PRIVATE pdfcore)
     target_compile_definitions(core_tests PRIVATE FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
     add_test(NAME core_tests COMMAND core_tests)
+    add_executable(conv_tool tests/conv_tool.cpp)
+    target_link_libraries(conv_tool PRIVATE pdfcore)
+    add_executable(rf_dump tests/rf_dump.cpp)
+    target_link_libraries(rf_dump PRIVATE pdfcore)
     add_executable(extra_tests tests/extra_tests.cpp)
     target_link_libraries(extra_tests PRIVATE pdfcore)
     target_compile_definitions(extra_tests PRIVATE FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")

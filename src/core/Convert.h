@@ -3,6 +3,7 @@
 // PowerPoint, PDF/A, resim çıkarma, sıkıştırma, gri tonlama, OCR, karşılaştırma ve
 // erişilebilirlik denetimi.
 
+#include <QByteArray>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -10,6 +11,7 @@
 
 namespace pa {
 class Document;
+namespace reflow { struct Page; }
 
 namespace convert {
 
@@ -21,12 +23,24 @@ QStringList exportImages(const Document &doc, const QList<int> &pages, const QSt
 void exportText(const Document &doc, const QString &path, const QList<int> &pages = {});
 void exportHtml(const Document &doc, const QString &path, bool images = true);
 void exportMarkdown(const Document &doc, const QString &path);
-// format: "docx" ya da "odt"
-void exportWord(const Document &doc, const QString &path, const QString &format = QStringLiteral("docx"), const Progress &p = {});
-// Her sayfa bir çalışma sayfası; metin satır ve sütunlara ayrılır
-void exportExcel(const Document &doc, const QString &path, const QList<int> &pages = {});
-// Her sayfa bir slayt (yüksek çözünürlüklü resim)
-void exportPowerPoint(const Document &doc, const QString &path, int dpi = 150, const Progress &p = {});
+// Word: "docx" için Editable (varsayılan) paragraf/başlık/liste/tablo/resim yapısını çözümleyerek gerçek, düzenlenebilir
+// belge üretir; Layout her metin parçasını sayfadaki konumunda tutar (görünüm aslına yakın, düzenlemesi zor).
+// "odt" her zaman Layout (MuPDF yazıcısı) kullanır.
+enum class WordMode { Editable, Layout };
+void exportWord(const Document &doc, const QString &path, const QString &format = QStringLiteral("docx"), const Progress &p = {},
+                WordMode mode = WordMode::Editable, const QList<int> &pages = {});
+void exportWordEditable(const Document &doc, const QString &path, const Progress &p = {}, const QList<int> &pages = {});
+// Excel: Tables (varsayılan) çizgili/çizgisiz tabloları gerçek tablo olarak çıkarır (sayfalara yayılan tablolar birleşir,
+// sayılar sayı olarak yazılır); tablo yoksa ya da PerPage seçilirse her sayfa bir çalışma sayfasıdır.
+enum class ExcelMode { Tables, PerPage };
+void exportExcel(const Document &doc, const QString &path, const QList<int> &pages = {}, ExcelMode mode = ExcelMode::Tables);
+// PowerPoint: editable=true: sayfa görünümü (metin silinmiş) arka plan + düzenlenebilir metin kutuları ve tablolar;
+// false: her sayfa tek resim.
+void exportPowerPoint(const Document &doc, const QString &path, int dpi = 150, const Progress &p = {}, bool editable = true);
+// (dahili) OfficeExport.cpp
+bool exportExcelTables(const Document &doc, const QString &path, const QList<int> &pages);
+QByteArray slaytArkaPlani(const Document &doc, const reflow::Page &pg, int dpi);
+QString slaytSekilleri(const reflow::Page &pg, double olcek, double ofsX, double ofsY, int baslangicId);
 // PDF/A-2b'ye yaklaştırma: renk profili, XMP, şifre/betik temizliği. Uyumluluk doğrulanmaz.
 QStringList exportPdfA(const Document &doc, const QString &path);
 // Gömülü resimleri dosyaya çıkarır (JPEG olanlar olduğu gibi)
