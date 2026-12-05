@@ -468,6 +468,14 @@ PCCERT_CONTEXT anahtarliSertifika(HCERTSTORE depo)
 
 bool supported() { return true; }
 
+bool verifyAttachedCms(const QByteArray &der)
+{
+    CRYPT_VERIFY_MESSAGE_PARA vp{};
+    vp.cbSize = sizeof vp;
+    vp.dwMsgAndCertEncodingType = KODLAMA;
+    return CryptVerifyMessageSignature(&vp, 0, reinterpret_cast<const BYTE *>(der.constData()), DWORD(der.size()), nullptr, nullptr, nullptr) != FALSE;
+}
+
 QList<CertInfo> storeCertificates()
 {
     QList<CertInfo> l;

@@ -159,6 +159,7 @@ private:
     QString tessdataDir() const;
     void signDocument(DocumentTab *t, int page, QRectF rect, int fieldId);
     void verifySignatures();
+    void addValidation(bool onlyTimestamp);
     void createCertificate();
     void runOcr();
     void compareDocuments();

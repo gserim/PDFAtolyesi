@@ -518,6 +518,8 @@ void MainWindow::buildRibbon()
     g->addLarge(A("dijital_imza"));
     g->addLarge(A("alan_imza"));
     g->addLarge(A("dogrula"));
+    g->addSmall(A("ltv_ekle"));
+    g->addSmall(A("zaman_damgasi"));
     g->addSmall(A("sertifika"));
     g->addSmall(A("imza_temizle"));
     g = p->addGroup(tr("Karartma"));

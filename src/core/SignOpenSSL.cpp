@@ -365,6 +365,18 @@ pdf_pkcs7_distinguished_name *imzaciAdi(fz_context *ctx, pdf_pkcs7_verifier *, u
 
 bool supported() { return true; }
 
+bool verifyAttachedCms(const QByteArray &der)
+{
+    const unsigned char *p = reinterpret_cast<const unsigned char *>(der.constData());
+    CMS_ContentInfo *cms = d2i_CMS_ContentInfo(nullptr, &p, long(der.size()));
+    if (!cms)
+        return false;
+    const bool ok = CMS_verify(cms, nullptr, nullptr, nullptr, nullptr, CMS_NO_SIGNER_CERT_VERIFY | CMS_BINARY) == 1;
+    ERR_clear_error();
+    CMS_ContentInfo_free(cms);
+    return ok;
+}
+
 QList<CertInfo> storeCertificates() { return {}; }
 
 CertInfo pfxInfo(const QString &path, const QString &password)

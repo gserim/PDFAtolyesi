@@ -341,6 +341,8 @@ void MainWindow::buildToolActions()
     }, {}, true, QColor(0x2e, 0x7d, 0x32));
     act(QStringLiteral("sertifika"), tr("Sertifika Oluştur"), QStringLiteral("id-card"), [this] { createCertificate(); }, {}, false);
     act(QStringLiteral("dogrula"), tr("Tüm İmzaları Doğrula"), QStringLiteral("check-double"), [this] { verifySignatures(); });
+    act(QStringLiteral("ltv_ekle"), tr("Doğrulama Bilgisi Ekle (LTV)"), QStringLiteral("shield-alt"), [this] { addValidation(false); }, {}, false);
+    act(QStringLiteral("zaman_damgasi"), tr("Belge Zaman Damgası"), QStringLiteral("clock"), [this] { addValidation(true); }, {}, false);
     act(QStringLiteral("imza_temizle"), tr("Tüm İmzaları Temizle"), QStringLiteral("minus-circle"), [this, T] {
         if (!confirm(this, tr("Belgedeki tüm dijital imzalar kaldırılsın mı? İmza alanları boş olarak kalır.")))
             return;
@@ -952,6 +954,36 @@ void MainWindow::buildToolActions()
 
 // ================================================================ dijital imza
 
+// Ağ işlevi: curl ile GET (contentType boş) ya da POST. Windows 10+ ve Linux/macOS'ta curl hazır gelir.
+static sig::HttpFn imzaAgi()
+{
+    return [](const QString &url, const QByteArray &govde, const QString &contentType) -> QByteArray {
+        if (!url.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) && !url.startsWith(QLatin1String("https://"), Qt::CaseInsensitive))
+            return {};
+        QProcess p;
+        QStringList a = {QStringLiteral("-s"), QStringLiteral("-L"), QStringLiteral("--max-time"), QStringLiteral("30")};
+        if (!contentType.isEmpty())
+            a << QStringLiteral("-H") << QStringLiteral("Content-Type: %1").arg(contentType) << QStringLiteral("--data-binary") << QStringLiteral("@-");
+        a << url;
+        p.start(QStringLiteral("curl"), a);
+        if (!p.waitForStarted(5000))
+            return {};
+        if (!contentType.isEmpty())
+            p.write(govde);
+        p.closeWriteChannel();
+        p.waitForFinished(35000);
+        return p.readAllStandardOutput();
+    };
+}
+
+static const QStringList &tsaListesi()
+{
+    static const QStringList l = {QStringLiteral("http://timestamp.digicert.com"), QStringLiteral("http://timestamp.sectigo.com"),
+                                  QStringLiteral("http://time.certum.pl"), QStringLiteral("http://ts.ssl.com")};
+    return l;
+}
+
+
 void MainWindow::signDocument(DocumentTab *t, int page, QRectF rect, int fieldId)
 {
     if (!sig::supported()) {
@@ -982,6 +1014,12 @@ void MainWindow::signDocument(DocumentTab *t, int page, QRectF rect, int fieldId
                              {Field::Text, QStringLiteral("yer"), tr("Yer"), m_settings.value(QStringLiteral("imza/yer")).toString()},
                              {Field::Choice, QStringLiteral("tsa"), tr("Zaman damgası"), m_settings.value(QStringLiteral("imza/tsa"), tsalar.value(0)).toString(), tsalar},
                              {Field::Text, QStringLiteral("tsaozel"), tr("Özel zaman damgası adresi"), m_settings.value(QStringLiteral("imza/tsaozel")).toString()},
+                             {Field::Choice, QStringLiteral("sertifikala"), tr("Sertifikalama (DocMDP)"), tr("Yok (onay imzası)"),
+                              {tr("Yok (onay imzası)"), tr("1 — Hiçbir değişikliğe izin verme"), tr("2 — Form doldurma ve imzalamaya izin ver"),
+                               tr("3 — Form doldurma, imzalama ve açıklamaya izin ver")},
+                              tr("Sertifikalı belge, imzadan sonra izin verilenin dışında değiştirilirse okuyucularda uyarı verir. Yalnızca belgedeki ilk imza sertifikalama olabilir.")},
+                             {Field::Check, QStringLiteral("ltv"), tr("Uzun süreli doğrulama (LTV) bilgisi ve belge zaman damgası ekle"), false,
+                              {}, tr("Sertifika zinciri ve iptal yanıtları (OCSP/CRL) belgeye gömülür; imza yıllar sonra da doğrulanabilir. İnternet gerekir.")},
                              {Field::Check, QStringLiteral("resim"), tr("Kayıtlı imza resmini görünüme ekle"), QFileInfo::exists(imzaResmi)},
                              {Field::Check, QStringLiteral("dn"), tr("Sertifika ayrıntılarını göster"), false},
                              {Field::SaveFile, QStringLiteral("cikti"), tr("İmzalı dosya"), fi.absoluteDir().filePath(fi.completeBaseName() + tr("_imzali.pdf")), {tr("PDF (*.pdf)")}}},
@@ -1009,21 +1047,16 @@ void MainWindow::signDocument(DocumentTab *t, int page, QRectF rect, int fieldId
     const QString tsa = v[QStringLiteral("tsa")].toString();
     o.tsaUrl = tsa == tsalar.first() ? QString() : tsa == tsalar.last() ? v[QStringLiteral("tsaozel")].toString().trimmed() : tsa;
     o.showDn = v[QStringLiteral("dn")].toBool();
+    {
+        const QString sd = v[QStringLiteral("sertifikala")].toString();
+        o.certify = sd.isEmpty() || sd.startsWith(tr("Yok")) ? 0 : sd.left(1).toInt();
+    }
+    const bool ltvIstendi = v[QStringLiteral("ltv")].toBool();
     if (v[QStringLiteral("resim")].toBool())
         o.graphic = QImage(imzaResmi);
     // Windows dışında zaman damgası curl ile alınır
-    o.tsaPost = [](const QString &url, const QByteArray &istek) -> QByteArray {
-        QProcess p;
-        p.start(QStringLiteral("curl"), {QStringLiteral("-s"), QStringLiteral("--max-time"), QStringLiteral("30"), QStringLiteral("-H"),
-                                         QStringLiteral("Content-Type: application/timestamp-query"), QStringLiteral("--data-binary"),
-                                         QStringLiteral("@-"), url});
-        if (!p.waitForStarted(5000))
-            return {};
-        p.write(istek);
-        p.closeWriteChannel();
-        p.waitForFinished(35000);
-        return p.readAllStandardOutput();
-    };
+    const sig::HttpFn ag = imzaAgi();
+    o.tsaPost = [ag](const QString &url, const QByteArray &istek) { return ag(url, istek, QStringLiteral("application/timestamp-query")); };
     m_settings.setValue(QStringLiteral("imza/neden"), o.reason);
     m_settings.setValue(QStringLiteral("imza/yer"), o.location);
     m_settings.setValue(QStringLiteral("imza/tsa"), tsa);
@@ -1048,6 +1081,31 @@ void MainWindow::signDocument(DocumentTab *t, int page, QRectF rect, int fieldId
         return;
     }
     QApplication::restoreOverrideCursor();
+    QString ltvNotu;
+    if (ltvIstendi) {
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const QString gecici = yazilacak + QStringLiteral(".ltv-tmp");
+        try {
+            sig::LtvReport r;
+            {
+                Document imzali; // kapsam dışına çıkınca dosya serbest kalır (Windows'ta yeniden adlandırma için)
+                imzali.open(yazilacak);
+                sig::LtvOptions lo;
+                lo.http = ag;
+                lo.tsaUrl = o.tsaUrl.isEmpty() ? tsaListesi().first() : o.tsaUrl;
+                r = sig::addValidationInfo(imzali, lo, gecici);
+            }
+            QFile::remove(yazilacak);
+            QFile::rename(gecici, yazilacak);
+            ltvNotu = tr(" LTV: %1 sertifika, %2 OCSP, %3 CRL gömüldü; belge zaman damgası eklendi.").arg(r.certs).arg(r.ocsps).arg(r.crls);
+            if (!r.warnings.isEmpty())
+                ltvNotu += tr(" Uyarı: %1").arg(r.warnings.first());
+        } catch (const std::exception &e) {
+            QFile::remove(gecici);
+            ltvNotu = tr(" LTV bilgisi eklenemedi: %1").arg(QString::fromUtf8(e.what()));
+        }
+        QApplication::restoreOverrideCursor();
+    }
     a(QStringLiteral("el"))->trigger();
     // açık belge dosyayı tutar: önce sekmeyi kapat, sonra dosyayı yerleştir
     const int i = m_tabs->indexOf(t);
@@ -1062,7 +1120,7 @@ void MainWindow::signDocument(DocumentTab *t, int page, QRectF rect, int fieldId
         delete t;
     }
     openFile(cikti);
-    showStatus(tr("Belge imzalandı: %1").arg(QDir::toNativeSeparators(cikti)), 8000);
+    showStatus(tr("Belge imzalandı: %1.%2").arg(QDir::toNativeSeparators(cikti), ltvNotu), 12000);
 }
 
 void MainWindow::verifySignatures()
@@ -1079,43 +1137,104 @@ void MainWindow::verifySignatures()
         info(this, tr("Bu belgede imza alanı yok."));
         return;
     }
-    QString h = QStringLiteral("<h2>%1</h2>").arg(tr("İmza Doğrulama"));
-    const QLocale tr_(QLocale::Turkish);
-    for (const sig::SigStatus &s : l) {
-        const bool tamam = s.isSigned && s.digestOk && s.certOk && !s.changedAfter;
-        const QString renk = !s.isSigned ? QStringLiteral("#777") : !s.digestOk ? QStringLiteral("#c62828") : tamam ? QStringLiteral("#2e7d32") : QStringLiteral("#ef6c00");
-        const QString simge = !s.isSigned ? QStringLiteral("○") : !s.digestOk ? QStringLiteral("✗") : tamam ? QStringLiteral("✓") : QStringLiteral("⚠");
-        h += QStringLiteral("<div style='border:1px solid %1;border-left:6px solid %1;padding:8px;margin:8px 0'>").arg(renk);
-        h += QStringLiteral("<b style='color:%1;font-size:15px'>%2 %3</b> — %4 %5<br>")
-                 .arg(renk, simge, s.field.toHtmlEscaped(), tr("sayfa"), QString::number(s.page + 1));
-        if (s.isSigned) {
-            h += QStringLiteral("<b>%1:</b> %2<br>").arg(tr("İmzalayan"), s.signer.toHtmlEscaped());
-            if (s.date.isValid())
-                h += QStringLiteral("<b>%1:</b> %2%3<br>").arg(tr("Tarih"), tr_.toString(s.date.toLocalTime(), QLocale::LongFormat),
-                                                            s.hasTimestamp ? tr(" (zaman damgalı)") : tr(" (imzalayanın bilgisayar saati)"));
-            if (!s.reason.isEmpty())
-                h += QStringLiteral("<b>%1:</b> %2<br>").arg(tr("Neden"), s.reason.toHtmlEscaped());
-            if (!s.location.isEmpty())
-                h += QStringLiteral("<b>%1:</b> %2<br>").arg(tr("Yer"), s.location.toHtmlEscaped());
-            h += QStringLiteral("<b>%1:</b> %2<br><b>%3:</b> %4").arg(tr("Belge bütünlüğü"), s.digestText.toHtmlEscaped(), tr("Sertifika"), s.certText.toHtmlEscaped());
-        } else {
-            h += s.digestText.toHtmlEscaped();
-        }
-        h += QStringLiteral("</div>");
-    }
-    h += QStringLiteral("<p style='color:#666'>%1</p>").arg(tr("Türk e-imza sertifikalarında 'güvenilir değil' uyarısı alırsanız, sertifika sağlayıcınızın "
-                                                         "kök sertifikasını Windows'un 'Güvenilen Kök Sertifika Yetkilileri' deposuna yükleyin."));
+    const QString rapor = sig::verificationReportHtml(t->doc(), l);
     QDialog d(this);
     d.setWindowTitle(tr("İmza Doğrulama"));
     auto *v = new QVBoxLayout(&d);
     auto *tb = new QTextBrowser;
-    tb->setHtml(h);
+    tb->setHtml(rapor + QStringLiteral("<p style='color:#666'>%1</p>")
+                            .arg(tr("Türk e-imza sertifikalarında 'güvenilir değil' uyarısı alırsanız, sertifika sağlayıcınızın "
+                                    "kök sertifikasını Windows'un 'Güvenilen Kök Sertifika Yetkilileri' deposuna yükleyin.")));
     v->addWidget(tb);
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);
+    QPushButton *kaydet = bb->addButton(tr("Raporu Kaydet…"), QDialogButtonBox::ActionRole);
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    connect(kaydet, &QPushButton::clicked, &d, [&] {
+        const QFileInfo fi(t->doc().path());
+        const QString yol = QFileDialog::getSaveFileName(&d, tr("Doğrulama raporunu kaydet"),
+                                                         fi.absoluteDir().filePath(fi.completeBaseName() + tr("_imza_raporu.html")),
+                                                         tr("HTML (*.html)"));
+        if (yol.isEmpty())
+            return;
+        QFile f(yol);
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(rapor.toUtf8());
+            f.close();
+            QDesktopServices::openUrl(QUrl::fromLocalFile(yol));
+        } else {
+            warn(&d, tr("Rapor yazılamadı."));
+        }
+    });
     v->addWidget(bb);
-    d.resize(620, 480);
+    d.resize(700, 540);
     d.exec();
+}
+
+// LTV (doğrulama bilgisi + belge zaman damgası) ya da yalnızca belge zaman damgası
+void MainWindow::addValidation(bool onlyTimestamp)
+{
+    DocumentTab *t = tab();
+    if (t->doc().modified() || t->doc().path().isEmpty()) {
+        if (!confirm(this, tr("Önce belgedeki değişiklikler kaydedilmeli. Şimdi kaydedilsin mi?")) || !save(t))
+            return;
+    }
+    if (!onlyTimestamp) {
+        bool imzaVar = false;
+        for (const sig::SigStatus &s : sig::verifyAll(t->doc()))
+            imzaVar = imzaVar || (s.isSigned && !s.isDocTimestamp);
+        if (!imzaVar) {
+            warn(this, tr("Belgede dijital imza yok. Önce 'Belgeyi İmzala' ile imzalayın."));
+            return;
+        }
+    }
+    const QStringList tsalar = tsaListesi() + QStringList{tr("Özel adres…")};
+    const QFileInfo fi(t->doc().path());
+    QVariantMap v = askForm(this, onlyTimestamp ? tr("Belge Zaman Damgası") : tr("Doğrulama Bilgisi Ekle (LTV)"),
+                            {{Field::Choice, QStringLiteral("tsa"), tr("Zaman damgası sunucusu"), m_settings.value(QStringLiteral("imza/tsa_ltv"), tsalar.first()).toString(), tsalar},
+                             {Field::Text, QStringLiteral("tsaozel"), tr("Özel adres"), m_settings.value(QStringLiteral("imza/tsaozel")).toString()},
+                             {Field::SaveFile, QStringLiteral("cikti"), tr("Çıktı dosyası"),
+                              fi.absoluteDir().filePath(fi.completeBaseName() + (onlyTimestamp ? tr("_damgali.pdf") : tr("_ltv.pdf"))), {tr("PDF (*.pdf)")}}},
+                            onlyTimestamp ? tr("Belgenin bu andaki hâline görünmez bir RFC 3161 zaman damgası eklenir; belgenin o tarihte var olduğunu kanıtlar. İnternet gerekir.")
+                                          : tr("İmzacının sertifika zinciri ve iptal yanıtları (OCSP/CRL) belgeye gömülür, ardından belge zaman damgası eklenir. "
+                                               "Böylece imza, sertifikalar sona erdikten sonra da doğrulanabilir (PAdES-LTV). İnternet gerekir."),
+                            520);
+    if (v.isEmpty())
+        return;
+    const QString secim = v[QStringLiteral("tsa")].toString();
+    const QString tsa = secim == tsalar.last() ? v[QStringLiteral("tsaozel")].toString().trimmed() : secim;
+    m_settings.setValue(QStringLiteral("imza/tsa_ltv"), secim);
+    const QString cikti = v[QStringLiteral("cikti")].toString();
+    if (cikti.isEmpty())
+        return;
+    if (QFileInfo(cikti).absoluteFilePath() == fi.absoluteFilePath()) {
+        warn(this, tr("Çıktı dosyası, açık belgeden farklı olmalı."));
+        return;
+    }
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString not_;
+    try {
+        if (onlyTimestamp) {
+            sig::addDocumentTimestamp(t->doc(), tsa, imzaAgi(), cikti);
+            not_ = tr("Belge zaman damgası eklendi.");
+        } else {
+            sig::LtvOptions lo;
+            lo.http = imzaAgi();
+            lo.tsaUrl = tsa;
+            const sig::LtvReport r = sig::addValidationInfo(t->doc(), lo, cikti);
+            not_ = tr("%1 imza için %2 sertifika, %3 OCSP yanıtı, %4 CRL gömüldü; belge zaman damgası eklendi.")
+                       .arg(r.signatures).arg(r.certs).arg(r.ocsps).arg(r.crls);
+            if (!r.warnings.isEmpty())
+                not_ += QStringLiteral("\n\n") + tr("Uyarılar:") + QStringLiteral("\n• ") + r.warnings.join(QStringLiteral("\n• "));
+        }
+    } catch (const std::exception &e) {
+        QApplication::restoreOverrideCursor();
+        QFile::remove(cikti);
+        warn(this, tr("İşlem yapılamadı:\n%1").arg(QString::fromUtf8(e.what())));
+        t->refresh();
+        return;
+    }
+    QApplication::restoreOverrideCursor();
+    openResult(cikti, not_);
 }
 
 void MainWindow::createCertificate()
@@ -1326,7 +1445,7 @@ void MainWindow::showToolsCenter()
         {tr("Dönüştür"), {"aktar_word", "aktar_excel", "aktar_ppt", "aktar_resim", "aktar_metin", "aktar_html", "aktar_md", "aktar_pdfa", "aktar_resimler", "olustur", "panodan_pdf"}},
         {tr("İyileştir"), {"optimize", "resim_sikistir", "rasterlestir", "gri", "onar", "tara", "tarama_iyilestir", "ocr", "toplu"}},
         {tr("İşaretle"), {"filigran", "arkaplan", "ust_alt", "sayfa_no", "bates", "damga", "imza_gorsel", "barkod", "ek_ekle"}},
-        {tr("Güvenlik"), {"parola", "parola_kaldir", "dijital_imza", "dogrula", "sertifika", "karart", "karart_ara", "karart_uygula", "meta_temizle"}},
+        {tr("Güvenlik"), {"parola", "parola_kaldir", "dijital_imza", "dogrula", "ltv_ekle", "zaman_damgasi", "sertifika", "karart", "karart_ara", "karart_uygula", "meta_temizle"}},
         {tr("Formlar"), {"alan_metin", "alan_onay", "alan_secenek", "alan_acilir", "alan_tarih", "alan_imza", "form_doldur", "form_disa", "form_ice", "form_duz", "alan_betik", "sekme_sirasi", "belge_js"}},
         {tr("İnceleme"), {"yorumlar_panel", "yorum_ozet", "karsilastir", "gorsel_karsilastir", "yazim", "sozcuk", "erisim_denetim", "sesli", "icindekiler", "yer_imi_oto"}},
     };

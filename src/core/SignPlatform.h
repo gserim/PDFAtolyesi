@@ -19,6 +19,9 @@ CertInfo pfxInfo(const QString &path, const QString &password);
 void createSelfSigned(const QString &pfxPath, const QString &password, const QString &cn, const QString &org,
                       const QString &email, int years);
 
+// Gömülü içerikli (zaman damgası belirteci gibi) CMS iletisinin imzasını doğrular
+bool verifyAttachedCms(const QByteArray &der);
+
 // Ortak yardımcılar
 // /Contents tamponunun sonundaki sıfır dolgusunu atarak DER uzunluğunu bulur
 size_t derLength(const unsigned char *p, size_t n);

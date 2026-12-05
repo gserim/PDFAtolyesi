@@ -21,6 +21,8 @@
 #include "core/PageOps.h"
 #include "core/ScanClean.h"
 #include <QPainter>
+#include <QProcess>
+#include "core/Signatures.h"
 #include <QTransform>
 #include "core/Spell.h"
 #include "core/VisualCompare.h"
@@ -762,6 +764,240 @@ int main(int argc, char **argv)
             const QString px2 = tmp.filePath(QStringLiteral("mizanpaj_resim.pptx"));
             convert::exportPowerPoint(md, px2, 100, {}, false);
             KONTROL(!zipOku(px2, QStringLiteral("ppt/slides/slide1.xml")).contains("txBox"));
+        }
+
+        // ---- B4: imzalar (DocMDP, LTV, belge zaman damgası, rapor) ----
+        {
+            const QString pk = tmp.filePath(QStringLiteral("pki"));
+            QDir().mkpath(pk + "/newcerts");
+            auto openssl = [&](const QStringList &args, const QByteArray &girdi = {}) -> bool {
+                QProcess p;
+                p.setWorkingDirectory(pk);
+                p.start(QStringLiteral("openssl"), args);
+                if (!p.waitForStarted(5000))
+                    return false;
+                if (!girdi.isEmpty())
+                    p.write(girdi);
+                p.closeWriteChannel();
+                p.waitForFinished(30000);
+                if (p.exitCode() != 0)
+                    std::fprintf(stderr, "openssl %s -> %s\n", qPrintable(args.join(' ')), p.readAllStandardError().constData());
+                return p.exitCode() == 0;
+            };
+            yaz(pk + "/index.txt", "");
+            yaz(pk + "/serial", "1000\n");
+            yaz(pk + "/tsaserial", "01\n");
+            yaz(pk + "/crlnumber", "01\n");
+            const QString cnf = QStringLiteral(
+                "[ca]\ndefault_ca=CA_default\n[CA_default]\ndir=%1\ndatabase=%1/index.txt\nnew_certs_dir=%1/newcerts\nserial=%1/serial\ncrlnumber=%1/crlnumber\n"
+                "default_md=sha256\ndefault_days=365\npolicy=pol\ncertificate=%1/ca.crt\nprivate_key=%1/ca.key\ndefault_crl_days=7\nunique_subject=no\n"
+                "[pol]\ncommonName=supplied\n[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=x\n"
+                "[ca_ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n"
+                "[leaf_ext]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,nonRepudiation\nextendedKeyUsage=emailProtection\n"
+                "authorityInfoAccess=OCSP;URI:http://ocsp.test/,caIssuers;URI:http://ca.test/ca.crt\ncrlDistributionPoints=URI:http://crl.test/ca.crl\n"
+                "[tsa_ext]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,timeStamping\n"
+                "authorityInfoAccess=OCSP;URI:http://ocsp.test/,caIssuers;URI:http://ca.test/ca.crt\ncrlDistributionPoints=URI:http://crl.test/ca.crl\n"
+                "[tsa]\ndefault_tsa=tsa1\n[tsa1]\ndir=%1\nserial=%1/tsaserial\ncrypto_device=builtin\nsigner_cert=%1/tsa.crt\ncerts=%1/ca.crt\n"
+                "signer_key=%1/tsa.key\nsigner_digest=sha256\ndefault_policy=1.2.3.4.1\ndigests=sha256,sha1\naccuracy=secs:1\ntsa_name=yes\n"
+                "ess_cert_id_alg=sha256\n").arg(pk);
+            yaz(pk + "/openssl.cnf", cnf.toUtf8());
+            bool pkiOk = openssl({"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.crt", "-days", "3650", "-subj",
+                                  "/CN=Deneme Kok CA/O=Deneme", "-config", "openssl.cnf", "-extensions", "ca_ext"});
+            for (const QString &kim : {QStringLiteral("leaf"), QStringLiteral("tsa")}) {
+                pkiOk = pkiOk && openssl({"req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", kim + ".key", "-out", kim + ".csr", "-subj",
+                                          kim == "leaf" ? "/CN=Mehmet Kaya/O=Deneme/emailAddress=mehmet@ornek.com" : "/CN=Deneme Zaman Damgasi",
+                                          "-config", "openssl.cnf"});
+                pkiOk = pkiOk && openssl({"ca", "-batch", "-config", "openssl.cnf", "-in", kim + ".csr", "-out", kim + ".crt", "-extensions",
+                                          kim == "leaf" ? "leaf_ext" : "tsa_ext", "-notext"});
+            }
+            pkiOk = pkiOk && openssl({"pkcs12", "-export", "-inkey", "leaf.key", "-in", "leaf.crt", "-certfile", "ca.crt", "-out", "leaf.pfx",
+                                      "-passout", "pass:parola"});
+            pkiOk = pkiOk && openssl({"x509", "-in", "ca.crt", "-outform", "DER", "-out", "ca.der"});
+            KONTROL(pkiOk);
+            if (pkiOk) {
+                bool ocspKapali = false;
+                int ag = 0;
+                auto dosya = [&](const QString &ad) {
+                    QFile f(pk + "/" + ad);
+                    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+                };
+                const sig::HttpFn http = [&](const QString &url, const QByteArray &govde, const QString &) -> QByteArray {
+                    ++ag;
+                    if (url.contains("ocsp.test")) {
+                        if (ocspKapali)
+                            return {};
+                        yaz(pk + "/ocsp.req", govde);
+                        QFile::remove(pk + "/ocsp.resp");
+                        openssl({"ocsp", "-index", "index.txt", "-CA", "ca.crt", "-rsigner", "ca.crt", "-rkey", "ca.key", "-reqin", "ocsp.req",
+                                 "-respout", "ocsp.resp", "-ndays", "1"});
+                        return dosya("ocsp.resp");
+                    }
+                    if (url.contains("ca.test"))
+                        return dosya("ca.der");
+                    if (url.contains("crl.test")) {
+                        openssl({"ca", "-config", "openssl.cnf", "-gencrl", "-out", "ca.crl.pem"});
+                        openssl({"crl", "-in", "ca.crl.pem", "-outform", "DER", "-out", "ca.crl"});
+                        return dosya("ca.crl");
+                    }
+                    if (url.contains("tsa.test")) {
+                        yaz(pk + "/ts.req", govde);
+                        QFile::remove(pk + "/ts.resp");
+                        openssl({"ts", "-reply", "-queryfile", "ts.req", "-config", "openssl.cnf", "-out", "ts.resp"});
+                        return dosya("ts.resp");
+                    }
+                    return {};
+                };
+                sig::SignerSource kaynak;
+                kaynak.pfxPath = pk + "/leaf.pfx";
+                kaynak.password = QStringLiteral("parola");
+
+                // --- DocMDP + neden/yer ---
+                const QString kaynakPdf = tmp.filePath(QStringLiteral("b4_kaynak.pdf"));
+                QFile::copy(fix + "/ornek.pdf", kaynakPdf);
+                Document b0;
+                b0.open(kaynakPdf);
+                sig::SignOptions so;
+                so.reason = QStringLiteral("Onaylıyorum");
+                so.location = QStringLiteral("Ankara");
+                so.certify = 2;
+                so.tsaPost = [&](const QString &url, const QByteArray &istek) { return http(url, istek, QStringLiteral("application/timestamp-query")); };
+                so.tsaUrl = QStringLiteral("http://tsa.test/");
+                const QString sertifikali = tmp.filePath(QStringLiteral("b4_sertifikali.pdf"));
+                sig::signNew(b0, 0, QRectF(300, 650, 220, 80), kaynak, so, sertifikali);
+                Document b1;
+                b1.open(sertifikali);
+                QList<sig::SigStatus> d1 = sig::verifyAll(b1);
+                KONTROL(d1.size() == 1 && d1[0].isSigned && d1[0].digestOk);
+                if (!d1.isEmpty()) {
+                    KONTROL(d1[0].certifyLevel == 2);
+                    KONTROL(d1[0].reason == QStringLiteral("Onaylıyorum") && d1[0].location == QStringLiteral("Ankara"));
+                    KONTROL(d1[0].signerCert.subject == QStringLiteral("Mehmet Kaya") && d1[0].signerCert.issuer == QStringLiteral("Deneme Kok CA"));
+                    KONTROL(d1[0].hashAlgorithm.startsWith(QStringLiteral("SHA-")));
+                    KONTROL(d1[0].hasTimestamp && d1[0].timestampOk && d1[0].timestampTime.isValid());
+                    KONTROL(qAbs(d1[0].timestampTime.secsTo(QDateTime::currentDateTimeUtc())) < 120);
+                    KONTROL(!d1[0].ltv);   // henüz iptal bilgisi gömülü değil
+                }
+                {
+                    QFile f(sertifikali);
+                    f.open(QIODevice::ReadOnly);
+                    const QByteArray ham = f.readAll();
+                    KONTROL(ham.contains("/DocMDP") && ham.contains("/Perms"));
+                }
+                // sertifikalama ilk imza olmalı
+                bool reddedildi = false;
+                try {
+                    sig::SignOptions so2;
+                    so2.certify = 1;
+                    sig::signNew(b1, 1, QRectF(50, 650, 200, 70), kaynak, so2, tmp.filePath(QStringLiteral("b4_red.pdf")));
+                } catch (const std::exception &) {
+                    reddedildi = true;
+                }
+                KONTROL(reddedildi);
+                // sertifikalı belgeye ikinci (onay) imzası
+                sig::SignOptions so3;
+                so3.reason = QStringLiteral("ikinci");
+                const QString iki = tmp.filePath(QStringLiteral("b4_iki.pdf"));
+                KONTROL(sig::verifyAll(b1).size() == 1);   // reddedilen deneme boş alan bırakmamalı
+                sig::signNew(b1, 1, QRectF(50, 650, 200, 70), kaynak, so3, iki);
+                Document b2;
+                b2.open(iki);
+                const QList<sig::SigStatus> d2 = sig::verifyAll(b2);
+                for (const auto &x : d2)
+                    std::fprintf(stderr, "d2: %s sayfa=%d imzali=%d dig=%d chg=%d lvl=%d | %s\n", qPrintable(x.field), x.page, x.isSigned, x.digestOk, x.changedAfter, x.certifyLevel, qPrintable(x.digestText));
+                KONTROL(d2.size() == 2 && d2[0].digestOk && d2[1].digestOk && d2[0].certifyLevel == 2 && d2[1].certifyLevel == 0);
+
+                // --- LTV (OCSP yolu) ---
+                Document l0;
+                l0.open(sertifikali);
+                sig::LtvOptions lo;
+                lo.http = http;
+                lo.tsaUrl = QStringLiteral("http://tsa.test/");
+                const QString ltvYol = tmp.filePath(QStringLiteral("b4_ltv.pdf"));
+                const sig::LtvReport lr = sig::addValidationInfo(l0, lo, ltvYol);
+                KONTROL(lr.signatures == 1 && lr.certs >= 2 && lr.ocsps >= 1 && lr.timestamped);
+                for (const QString &u : lr.warnings)
+                    std::fprintf(stderr, "LTV uyarı: %s\n", qPrintable(u));
+                Document l1;
+                l1.open(ltvYol);
+                const QList<sig::SigStatus> dl = sig::verifyAll(l1);
+                KONTROL(dl.size() == 2);
+                for (const auto &x : dl)
+                    std::fprintf(stderr, "dl: %s dts=%d dig=%d tsok=%d tt=%s signer=%s | %s | %s\n", qPrintable(x.field), x.isDocTimestamp, x.digestOk, x.timestampOk,
+                                 qPrintable(x.timestampTime.toString()), qPrintable(x.signer), qPrintable(x.digestText), qPrintable(x.timestampText));
+                if (dl.size() == 2) {
+                    KONTROL(dl[0].digestOk && dl[0].changedAfter && dl[0].ltv && dl[0].ltvMissing == 0 && !dl[0].revoked);
+                    KONTROL(dl[1].isDocTimestamp && dl[1].timestampOk && dl[1].digestOk && dl[1].timestampTime.isValid());
+                    KONTROL(dl[1].signer == QStringLiteral("Deneme Zaman Damgasi"));
+                }
+                const QString rapor = sig::verificationReportHtml(l1, dl);
+                KONTROL(rapor.contains("Mehmet Kaya") && rapor.contains("Sertifikalı belge") && rapor.contains("belge zaman damgası") &&
+                        rapor.contains("Uzun süreli doğrulama"));
+                // zaman damgasından sonra kurcalama
+                {
+                    QFile f(ltvYol);
+                    f.open(QIODevice::ReadOnly);
+                    QByteArray ham = f.readAll();
+                    f.close();
+                    const int yer = int(ham.indexOf("/Producer"));
+                    if (yer > 0)
+                        ham[yer + 1] = ham[yer + 1] == 'a' ? 'b' : 'a';
+                    else
+                        ham[200] = ham[200] == ' ' ? '\n' : ' ';
+                    yaz(tmp.filePath(QStringLiteral("b4_bozuk.pdf")), ham);
+                    Document bz;
+                    bz.open(tmp.filePath(QStringLiteral("b4_bozuk.pdf")));
+                    const QList<sig::SigStatus> db = sig::verifyAll(bz);
+                    KONTROL(!db.isEmpty() && (!db[0].digestOk || (db.size() > 1 && !db[1].digestOk)));
+                }
+
+                // --- LTV (OCSP yok: CRL yolu) ---
+                ocspKapali = true;
+                Document c0;
+                c0.open(sertifikali);
+                sig::LtvOptions lo2 = lo;
+                lo2.timestamp = false;
+                const sig::LtvReport lr2 = sig::addValidationInfo(c0, lo2, tmp.filePath(QStringLiteral("b4_crl.pdf")));
+                KONTROL(lr2.ocsps == 0 && lr2.crls >= 1 && !lr2.timestamped);
+                Document c1;
+                c1.open(tmp.filePath(QStringLiteral("b4_crl.pdf")));
+                const QList<sig::SigStatus> dc = sig::verifyAll(c1);
+                KONTROL(dc.size() == 1 && dc[0].ltv && dc[0].digestOk);
+
+                // --- yalnızca belge zaman damgası ---
+                Document z0;
+                z0.open(sertifikali);
+                const QString zYol = tmp.filePath(QStringLiteral("b4_zd.pdf"));
+                sig::addDocumentTimestamp(z0, QStringLiteral("http://tsa.test/"), http, zYol);
+                Document z1;
+                z1.open(zYol);
+                const QList<sig::SigStatus> dz = sig::verifyAll(z1);
+                KONTROL(dz.size() == 2 && dz[1].isDocTimestamp && dz[1].timestampOk && dz[0].digestOk);
+
+                // --- iptal edilmiş sertifika ---
+                ocspKapali = false;
+                openssl({"ca", "-config", "openssl.cnf", "-revoke", "leaf.crt"});
+                Document r0;
+                r0.open(sertifikali);
+                const sig::LtvReport lr3 = sig::addValidationInfo(r0, lo2, tmp.filePath(QStringLiteral("b4_iptal.pdf")));
+                bool iptalUyari = false;
+                for (const QString &u : lr3.warnings)
+                    iptalUyari = iptalUyari || u.contains(QStringLiteral("İPTAL"));
+                KONTROL(iptalUyari);
+                Document r1;
+                r1.open(tmp.filePath(QStringLiteral("b4_iptal.pdf")));
+                const QList<sig::SigStatus> dr = sig::verifyAll(r1);
+                KONTROL(dr.size() == 1 && dr[0].revoked && dr[0].digestOk);
+                // zaman damgası sunucusu yanıt vermezse anlaşılır hata
+                bool hataVerdi = false;
+                try {
+                    Document h0;
+                    h0.open(sertifikali);
+                    sig::addDocumentTimestamp(h0, QStringLiteral("http://yok.test/"), http, tmp.filePath(QStringLiteral("b4_hata.pdf")));
+                } catch (const std::exception &e) {
+                    hataVerdi = QString::fromUtf8(e.what()).contains(QStringLiteral("yanıt"));
+                }
+                KONTROL(hataVerdi);
+            }
         }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "İSTİSNA: %s\n", e.what());
