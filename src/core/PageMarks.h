@@ -10,6 +10,7 @@
 #include <QColor>
 #include <QImage>
 #include <QList>
+#include <functional>
 #include <QMarginsF>
 #include <QRectF>
 #include <QSizeF>
@@ -85,6 +86,10 @@ struct TextLine {
 void addInvisibleText(Document &doc, int page, const QList<TextLine> &lines);
 // Sayfaları resme dönüştürür (metin ve vektörler kaybolur; yorumlar korunur)
 void rasterizePages(Document &doc, const QList<int> &pages, int dpi);
+// Çizilen resim yerine filter(sayfa, çizilen) sonucunu kullanır (ör. tarama iyileştirme). Resim, çizilenle
+// aynı oranda olmalıdır.
+void rasterizePages(Document &doc, const QList<int> &pages, int dpi,
+                    const std::function<QImage(int page, const QImage &rendered)> &filter);
 int countMarks(const Document &doc, Kind kind);
 
 // ---- sayfa geometrisi ----

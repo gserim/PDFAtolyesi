@@ -15,6 +15,9 @@
 #include "core/Layout.h"
 #include "core/PageMarks.h"
 #include "core/PageOps.h"
+#include "core/ScanClean.h"
+#include <QPainter>
+#include <QTransform>
 #include "core/Spell.h"
 #include "core/VisualCompare.h"
 
@@ -417,6 +420,110 @@ int main(int argc, char **argv)
             KONTROL(spell::scanDocument(sd, *ch).isEmpty());
             ch->ignore(QStringLiteral("xyzzy"));
             KONTROL(ch->check(QStringLiteral("xyzzy")).isEmpty());
+        }
+
+        // ---- tarama iyileştirme ----
+        {
+            // sentetik sayfa: metin satırlarını andıran yatay çubuklar, degrade zemin, lekeler
+            auto sayfaYap = [](double egim) {
+                QImage im(1240, 1754, QImage::Format_Grayscale8);
+                im.fill(255);
+                QPainter p(&im);
+                p.setPen(Qt::NoPen);
+                p.setBrush(Qt::black);
+                for (int satir = 0; satir < 30; ++satir)
+                    for (int kelime = 0; kelime < 9; ++kelime)
+                        p.drawRect(150 + kelime * 110, 200 + satir * 45, 90, 14);
+                p.end();
+                QTransform t;
+                t.translate(620, 877);
+                t.rotate(egim);
+                t.translate(-620, -877);
+                QImage d(im.size(), QImage::Format_Grayscale8);
+                d.fill(255);
+                QPainter q(&d);
+                q.setRenderHint(QPainter::SmoothPixmapTransform);
+                q.setTransform(t);
+                q.drawImage(0, 0, im);
+                return d;
+            };
+            const QImage egik = sayfaYap(3.0);
+            double guven = 0;
+            const double ac = scan::detectSkew(egik, 10, &guven);
+            KONTROL(std::abs(std::abs(ac) - 3.0) < 0.3);
+            // düzeltme sonrası eğrilik ~0
+            scan::EnhanceOptions eo;
+            eo.mode = scan::EnhanceOptions::Mode::Gray;
+            eo.flattenBackground = false;
+            double uygulanan = 0;
+            const QImage duz = scan::enhanceImage(egik, eo, 150, &uygulanan);
+            KONTROL(std::abs(uygulanan - ac) < 0.01);
+            std::fprintf(stderr, "eğrilik: bulunan=%.2f güven=%.2f sonra=%.2f\n", ac, guven, scan::detectSkew(duz, 10));
+            KONTROL(std::abs(scan::detectSkew(duz, 10)) < 0.3);
+            // eğri olmayan sayfa değişmez
+            KONTROL(std::abs(scan::detectSkew(sayfaYap(0.0), 10)) < 0.3);
+            // boş sayfa: düzeltme yok
+            QImage bos(800, 1000, QImage::Format_Grayscale8);
+            bos.fill(255);
+            KONTROL(scan::detectSkew(bos) == 0);
+            // leke temizleme + siyah beyaz
+            QImage kirli = sayfaYap(0.0);
+            QPainter pk(&kirli);
+            pk.setPen(Qt::NoPen);
+            pk.setBrush(Qt::black);
+            for (int i = 0; i < 200; ++i)
+                pk.drawRect(30 + (i * 53) % 1100, 20 + (i * 97) % 120, 2, 2);   // üst boşlukta küçük lekeler
+            pk.end();
+            scan::EnhanceOptions bw;
+            bw.deskew = false;
+            bw.flattenBackground = false;
+            const QImage temiz = scan::enhanceImage(kirli, bw, 150);
+            KONTROL(temiz.format() == QImage::Format_Mono);
+            int koyuUst = 0;
+            const QImage tg = temiz.convertToFormat(QImage::Format_Grayscale8);
+            for (int y = 0; y < 150; ++y)
+                for (int x = 0; x < tg.width(); ++x)
+                    if (tg.constScanLine(y)[x] < 128) ++koyuUst;
+            KONTROL(koyuUst == 0);
+            int koyuMetin = 0;
+            for (int y = 195; y < 230; ++y)
+                for (int x = 0; x < tg.width(); ++x)
+                    if (tg.constScanLine(y)[x] < 128) ++koyuMetin;
+            KONTROL(koyuMetin > 5000);   // metin korunur
+            // arka plan düzeltme: soldan sağa koyulaşan zemin
+            QImage golge = sayfaYap(0.0);
+            for (int y = 0; y < golge.height(); ++y) {
+                uchar *s = golge.scanLine(y);
+                for (int x = 0; x < golge.width(); ++x)
+                    s[x] = uchar(s[x] * (255 - x * 90 / golge.width()) / 255);
+            }
+            scan::EnhanceOptions fo;
+            fo.deskew = false;
+            fo.mode = scan::EnhanceOptions::Mode::Gray;
+            fo.despeckle = false;
+            const QImage duzGolge = scan::enhanceImage(golge, fo, 150);
+            KONTROL(duzGolge.constScanLine(100)[1230] > 235);   // sağ üst boşluk yeniden beyaz
+            // tarayıcı kenarı
+            QImage kenarli = sayfaYap(0.0);
+            QPainter pc(&kenarli);
+            pc.fillRect(0, 0, 40, kenarli.height(), Qt::black);
+            pc.end();
+            scan::EnhanceOptions ko;
+            ko.deskew = false;
+            ko.flattenBackground = false;
+            ko.mode = scan::EnhanceOptions::Mode::Gray;
+            const QImage kenarsiz = scan::enhanceImage(kenarli, ko, 150);
+            KONTROL(kenarsiz.constScanLine(800)[10] > 240);
+            // belge üzerinde
+            Document td;
+            td.open(fix + "/ornek.pdf");
+            scan::EnhanceOptions po;
+            po.mode = scan::EnhanceOptions::Mode::Gray;
+            scan::enhancePages(td, {0}, 100, po);
+            KONTROL(td.pageText(0).isEmpty());   // sayfa resim oldu
+            KONTROL(td.pageCount() == 3);
+            td.undo();
+            KONTROL(td.pageText(0).contains(QStringLiteral("Başlık 1")));
         }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "İSTİSNA: %s\n", e.what());

@@ -176,6 +176,8 @@ private:
     void tabOrderDialog();
     void documentScripts();
     void spellCheck();
+    void scanFromScanner();
+    void enhanceScans();
 
     QSettings m_settings;
     QuickBar *m_quick = nullptr;

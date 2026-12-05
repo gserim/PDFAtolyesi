@@ -37,6 +37,8 @@ add_library(pdfcore STATIC
     src/core/Barcode.cpp
     src/core/Batch.cpp
     src/core/Spell.cpp
+    src/core/ScanClean.cpp
+    src/core/Scanner.cpp
 )
 # MuPDF Tesseract ile derlendiyse OCR açılır (Windows çözümü varsayılan olarak içerir)
 if(WIN32)
@@ -49,7 +51,7 @@ if(PA_OCR)
 endif()
 if(WIN32)
     target_sources(pdfcore PRIVATE src/core/SignWindows.cpp)
-    target_link_libraries(pdfcore PUBLIC ncrypt crypt32 ole32 uuid)
+    target_link_libraries(pdfcore PUBLIC ncrypt crypt32 ole32 oleaut32 uuid)
 else()
     find_package(OpenSSL REQUIRED)
     target_sources(pdfcore PRIVATE src/core/SignOpenSSL.cpp)

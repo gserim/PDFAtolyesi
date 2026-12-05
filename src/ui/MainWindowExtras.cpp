@@ -33,6 +33,10 @@
 #include "core/Forms.h"
 #include "core/Layout.h"
 #include "core/PageOps.h"
+#include "core/Convert.h"
+#include "core/ScanClean.h"
+#include "core/Scanner.h"
+#include <QTemporaryDir>
 #include "core/Spell.h"
 #include "core/VisualCompare.h"
 #include "ui/Dialogs.h"
@@ -250,6 +254,8 @@ void MainWindow::buildExtraActions()
     act(QStringLiteral("alan_betik"), tr("Alan Betikleri"), QStringLiteral("code"), [this] { fieldScriptDialog(); });
     act(QStringLiteral("sekme_sirasi"), tr("Sekme Sırası"), QStringLiteral("list-ol"), [this] { tabOrderDialog(); });
     act(QStringLiteral("belge_js"), tr("Belge JavaScript"), QStringLiteral("file-code"), [this] { documentScripts(); });
+    act(QStringLiteral("tara"), tr("Tarayıcıdan Tara"), QStringLiteral("print"), [this] { scanFromScanner(); }, {K(QStringLiteral("Ctrl+Shift+S"))}, false);
+    act(QStringLiteral("tarama_iyilestir"), tr("Taramayı İyileştir"), QStringLiteral("magic"), [this] { enhanceScans(); });
     act(QStringLiteral("toplu"), tr("Toplu İşlem"), QStringLiteral("layer-group"), [this] { batchDialog(); }, {K(QStringLiteral("Ctrl+Shift+B"))}, false);
     act(QStringLiteral("yazim"), tr("Yazım Denetimi"), QStringLiteral("spell-check"), [this] { spellCheck(); }, {K(Qt::Key_F7)});
     Q_UNUSED(T);
@@ -778,6 +784,138 @@ void MainWindow::spellCheck()
         }
     }
     showStatus(tr("Yazım denetimi bitti: %1 düzeltme, %2 atlama.").arg(degisen).arg(atlanan), 6000);
+}
+
+// ================================================================ tarama
+
+namespace {
+// Tarama iyileştirme seçenekleri formu; iptalde false
+bool iyilestirmeSor(QWidget *ebeveyn, scan::EnhanceOptions &o, int &dpi, QVariantMap *ham = nullptr, bool sayfaSor = true)
+{
+    const QStringList kipler = {QObject::tr("Siyah-beyaz (metin belgeleri, en küçük dosya)"), QObject::tr("Gri tonlama"),
+                                QObject::tr("Renkli (yalnız eğrilik ve kenar)")};
+    std::vector<Field> f = {{Field::Choice, QStringLiteral("kip"), QObject::tr("Çıktı"), kipler.value(0), kipler},
+                            {Field::Check, QStringLiteral("egrilik"), QObject::tr("Eğriliği düzelt"), true},
+                            {Field::Check, QStringLiteral("kenar"), QObject::tr("Tarayıcı kenarlarını temizle"), true},
+                            {Field::Check, QStringLiteral("zemin"), QObject::tr("Gölge ve aydınlatma farkını gider"), true},
+                            {Field::Check, QStringLiteral("leke"), QObject::tr("Küçük lekeleri sil"), true},
+                            {Field::Integer, QStringLiteral("dpi"), QObject::tr("İşlem çözünürlüğü (DPI)"), dpi, {}, {}, 100, 600}};
+    if (sayfaSor)
+        f.push_back(sayfaAlani());
+    const QVariantMap v = askForm(ebeveyn, QObject::tr("Taramayı İyileştir"), f,
+                                  QObject::tr("Sayfalar yeniden resim olarak oluşturulur (sayfadaki metin ve vektörler resme dönüşür). "
+                                              "OCR doğruluğunu artırır. Geri alınabilir."), 520);
+    if (v.isEmpty())
+        return false;
+    const int k = kipler.indexOf(v[QStringLiteral("kip")].toString());
+    o.mode = k == 1 ? scan::EnhanceOptions::Mode::Gray : k == 2 ? scan::EnhanceOptions::Mode::Keep : scan::EnhanceOptions::Mode::BlackWhite;
+    o.deskew = v[QStringLiteral("egrilik")].toBool();
+    o.removeBorders = v[QStringLiteral("kenar")].toBool();
+    o.flattenBackground = v[QStringLiteral("zemin")].toBool();
+    o.despeckle = v[QStringLiteral("leke")].toBool();
+    dpi = v[QStringLiteral("dpi")].toInt();
+    if (ham)
+        *ham = v;
+    return true;
+}
+} // namespace
+
+void MainWindow::enhanceScans()
+{
+    DocumentTab *t = tab();
+    if (!t)
+        return;
+    scan::EnhanceOptions o;
+    int dpi = 300;
+    QVariantMap v;
+    if (!iyilestirmeSor(this, o, dpi, &v))
+        return;
+    const QList<int> sayfalar = askPages(v);
+    if (runWithProgress(tr("Sayfalar iyileştiriliyor…"), [&](auto &p) { scan::enhancePages(t->doc(), sayfalar, dpi, o, p); })) {
+        t->refresh();
+        showStatus(tr("%1 sayfa iyileştirildi. Şimdi OCR çalıştırabilirsiniz.").arg(sayfalar.size()), 7000);
+    } else {
+        t->refresh();
+    }
+}
+
+void MainWindow::scanFromScanner()
+{
+    if (!scanner::available()) {
+        warn(this, tr("Tarama yalnızca Windows'ta desteklenir ve Windows tarama bileşeni (WIA) gerektirir."));
+        return;
+    }
+    QList<QImage> resimler;
+    for (;;) {
+        QString hata;
+        const QImage im = scanner::acquirePage(&hata, reinterpret_cast<void *>(winId()));
+        if (im.isNull()) {
+            if (!hata.isEmpty())
+                warn(this, hata);
+            break;
+        }
+        resimler.append(im);
+        showStatus(tr("%1 sayfa tarandı.").arg(resimler.size()), 4000);
+        if (!confirm(this, tr("%1 sayfa tarandı. Başka bir sayfa taransın mı?\n\n(Evet: sıradaki sayfayı yerleştirin ve taramaya devam edin. Hayır: PDF'yi oluştur.)")
+                               .arg(resimler.size())))
+            break;
+    }
+    if (resimler.isEmpty())
+        return;
+    const bool ocrVar = convert::ocrAvailable() && !tessdataDir().isEmpty();
+    scan::EnhanceOptions o;
+    int dpi = 300;
+    const QVariantMap v = askForm(this, tr("Taranan Sayfalar"),
+                                  {{Field::Check, QStringLiteral("iyilestir"), tr("Taramayı iyileştir (eğrilik, kenar, leke, gölge)"), true},
+                                   {Field::Choice, QStringLiteral("kip"), tr("İyileştirme çıktısı"), tr("Gri tonlama"),
+                                    {tr("Siyah-beyaz"), tr("Gri tonlama"), tr("Renkli")}},
+                                   {Field::Check, QStringLiteral("ocr"), ocrVar ? tr("OCR ile aranabilir yap (Türkçe + İngilizce)")
+                                                                                  : tr("OCR ile aranabilir yap (bu derlemede/kurulumda kullanılamıyor)"),
+                                    ocrVar}},
+                                  tr("%1 sayfa PDF'ye dönüştürülecek.").arg(resimler.size()), 480);
+    if (v.isEmpty())
+        return;
+    const int kip = QStringList{tr("Siyah-beyaz"), tr("Gri tonlama"), tr("Renkli")}.indexOf(v[QStringLiteral("kip")].toString());
+    o.mode = kip == 0 ? scan::EnhanceOptions::Mode::BlackWhite : kip == 1 ? scan::EnhanceOptions::Mode::Gray : scan::EnhanceOptions::Mode::Keep;
+    QTemporaryDir gecici;
+    QStringList dosyalar;
+    for (int i = 0; i < resimler.size(); ++i) {
+        QImage im = resimler[i];
+        if (im.dotsPerMeterX() <= 0) {
+            im.setDotsPerMeterX(11811);   // 300 dpi
+            im.setDotsPerMeterY(11811);
+        }
+        dpi = qBound(100, int(std::lround(im.dotsPerMeterX() * 0.0254)), 600);
+        const QString y = QDir(gecici.path()).filePath(QStringLiteral("s%1.png").arg(i, 3, 10, QLatin1Char('0')));
+        im.save(y, "PNG");
+        dosyalar << y;
+    }
+    auto *t = new DocumentTab;
+    t->createNew(1, QSizeF(595.28, 841.89));
+    bool ok = t->run([&] {
+        for (const QString &y : dosyalar)
+            pages::insertFromFile(t->doc(), y, -1);
+        pages::remove(t->doc(), {0});
+    });
+    if (!ok) {
+        delete t;
+        return;
+    }
+    t->setProperty("oneri", tr("Tarama %1.pdf").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH.mm"))));
+    QList<int> tum;
+    for (int i = 0; i < t->doc().pageCount(); ++i)
+        tum.append(i);
+    if (v[QStringLiteral("iyilestir")].toBool()) {
+        runWithProgress(tr("Sayfalar iyileştiriliyor…"), [&](auto &p) { scan::enhancePages(t->doc(), tum, dpi, o, p); });
+        t->refresh();
+    }
+    if (v[QStringLiteral("ocr")].toBool() && ocrVar) {
+        runWithProgress(tr("Metin tanınıyor…"), [&](auto &p) { convert::ocrPages(t->doc(), tum, QStringLiteral("tur+eng"), tessdataDir(), dpi, p); });
+        t->refresh();
+    }
+    t->doc().setModified(true);
+    addDocumentTab(t);
+    showStatus(tr("Tarama PDF'si hazır. Kaydetmeyi unutmayın."), 8000);
 }
 
 // ================================================================ toplu işlem

@@ -39,6 +39,7 @@
 #include "core/Forms.h"
 #include "core/PageMarks.h"
 #include "core/PageOps.h"
+#include "core/ScanClean.h"
 #include "core/Signatures.h"
 #include "ui/AnnotDialogs.h"
 #include "ui/Dialogs.h"
@@ -1152,6 +1153,7 @@ void MainWindow::runOcr()
                             {{Field::Choice, QStringLiteral("dil"), tr("Dil"), diller.value(0), diller},
                              {Field::Integer, QStringLiteral("dpi"), tr("Tarama çözünürlüğü (DPI)"), 300, {}, {}, 100, 600},
                              {Field::Check, QStringLiteral("atla"), tr("Zaten metni olan sayfaları atla"), true},
+                             {Field::Check, QStringLiteral("iyi"), tr("Önce taramayı iyileştir (eğrilik, leke, gölge; sayfa siyah-beyaz resim olur)"), false},
                              sayfaAlani()},
                             tr("Sayfalara görünmez bir metin katmanı eklenir: görünüm değişmez, metin aranabilir ve kopyalanabilir olur."));
     if (v.isEmpty())
@@ -1173,6 +1175,16 @@ void MainWindow::runOcr()
             return;
         }
         sayfalar = l;
+    }
+    if (v[QStringLiteral("iyi")].toBool()) {
+        scan::EnhanceOptions eo;
+        eo.mode = scan::EnhanceOptions::Mode::Gray;
+        const int idpi = v[QStringLiteral("dpi")].toInt();
+        if (!runWithProgress(tr("Sayfalar iyileştiriliyor…"), [&](auto &p) { scan::enhancePages(t->doc(), sayfalar, idpi, eo, p); })) {
+            t->refresh();
+            return;
+        }
+        t->refresh();
     }
     int n = 0;
     if (runWithProgress(tr("Metin tanınıyor (%1 sayfa)…").arg(sayfalar.size()), [&](auto &p) {
@@ -1278,7 +1290,7 @@ void MainWindow::showToolsCenter()
         {tr("Düzenle"), {"metin_duzenle", "paragraf_duzenle", "bul_degistir", "resim", "metin_ekle_kalici", "nesne_duzenle"}},
         {tr("Sayfalar"), {"birlestir_e", "bol", "nup", "kitapcik", "poster", "sayfa_sil", "sayfa_cikar", "sayfa_tasi", "sayfa_cogalt", "sayfa_degistir", "yinelenen_bul", "ters", "sayfa_saga", "kirp", "boyutlandir", "kenar_ekle"}},
         {tr("Dönüştür"), {"aktar_word", "aktar_excel", "aktar_ppt", "aktar_resim", "aktar_metin", "aktar_html", "aktar_md", "aktar_pdfa", "aktar_resimler", "olustur", "panodan_pdf"}},
-        {tr("İyileştir"), {"optimize", "resim_sikistir", "rasterlestir", "gri", "onar", "ocr", "toplu"}},
+        {tr("İyileştir"), {"optimize", "resim_sikistir", "rasterlestir", "gri", "onar", "tara", "tarama_iyilestir", "ocr", "toplu"}},
         {tr("İşaretle"), {"filigran", "arkaplan", "ust_alt", "sayfa_no", "bates", "damga", "imza_gorsel", "barkod", "ek_ekle"}},
         {tr("Güvenlik"), {"parola", "parola_kaldir", "dijital_imza", "dogrula", "sertifika", "karart", "karart_ara", "karart_uygula", "meta_temizle"}},
         {tr("Formlar"), {"alan_metin", "alan_onay", "alan_secenek", "alan_acilir", "alan_tarih", "alan_imza", "form_doldur", "form_disa", "form_ice", "form_duz", "alan_betik", "sekme_sirasi", "belge_js"}},

@@ -579,7 +579,9 @@ void MainWindow::buildRibbon()
     g = p->addGroup(tr("Dışa Aktar"));
     for (const char *k : {"aktar_resim", "aktar_word", "aktar_excel", "aktar_ppt"}) g->addLarge(A(k));
     for (const char *k : {"aktar_metin", "aktar_html", "aktar_md", "aktar_pdfa", "aktar_resimler"}) g->addSmall(A(k));
-    g = p->addGroup(tr("OCR"));
+    g = p->addGroup(tr("Tarama ve OCR"));
+    g->addLarge(A("tara"));
+    g->addLarge(A("tarama_iyilestir"));
     g->addLarge(A("ocr"));
     g = p->addGroup(tr("Toplu"));
     g->addLarge(A("toplu"));

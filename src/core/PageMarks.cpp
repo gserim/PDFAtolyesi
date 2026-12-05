@@ -625,10 +625,15 @@ void aciklamalariDonustur(pdf_page *p, fz_matrix m);
 
 void rasterizePages(Document &doc, const QList<int> &pages, int dpi)
 {
+    rasterizePages(doc, pages, dpi, [](int, const QImage &r) { return r; });
+}
+
+void rasterizePages(Document &doc, const QList<int> &pages, int dpi, const std::function<QImage(int, const QImage &)> &filter)
+{
     // Önce çiz (belge değişmeden), sonra tek adımda değiştir
     QHash<int, QImage> resimler;
     for (int n : pages)
-        resimler.insert(n, doc.render(n, dpi / 72.0, false));
+        resimler.insert(n, filter(n, doc.render(n, dpi / 72.0, false)));
     sayfalarda(doc, pages, "Sayfaları rasterleştir", [&](pdf_page *p, int n) {
         fz_context *c = C();
         const QSizeF ps = gorunenBoyut(p);
