@@ -303,7 +303,7 @@ void MainWindow::layoutDialog(int mode)
              {Field::Choice, QStringLiteral("kagit"), tr("Kâğıt"), QStringLiteral("A4"), kagitlar()},
              {Field::Real, QStringLiteral("bindirme"), tr("Bindirme (mm)"), 5, {}, {}, 0, 30},
              {Field::Check, QStringLiteral("isaret"), tr("Kırpma işaretleri"), true},
-             {Field::Integer, QStringLiteral("sayfa"), tr("Sayfa"), t->currentPage() + 1, {}, {}, 1, qMax(1, t->doc().pageCount())}};
+             {Field::Integer, QStringLiteral("sayfa"), tr("Sayfa"), t->currentPage() + 1, {}, {}, 1, double(qMax(1, t->doc().pageCount()))}};
     }
     f.push_back({Field::SaveFile, QStringLiteral("cikti"), tr("Çıktı dosyası"),
                  QFileInfo(t->doc().path().isEmpty() ? QDir::home().filePath(t->suggestedName()) : t->doc().path()).absoluteDir().filePath(

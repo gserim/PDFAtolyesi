@@ -81,11 +81,15 @@ struct ComBaslat {
     ComBaslat() { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); }
 };
 
+// spellcheck.h GUID'leri yalnızca bildirir; bağlayıcıda tanımsız kalmaması için burada ayrıca tanımlıyoruz.
+static const GUID kSpellFactoryClsid = {0x7ab36653, 0x1796, 0x484b, {0xbd, 0xfa, 0xe7, 0x4f, 0x1d, 0xb7, 0xc1, 0xdc}};
+static const GUID kSpellFactoryIid = {0x8e018a9d, 0x2415, 0x4677, {0xbf, 0x08, 0x79, 0x4e, 0xa6, 0x1f, 0x94, 0xbb}};
+
 ISpellCheckerFactory *fabrika()
 {
     static ComBaslat once;
     ISpellCheckerFactory *f = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_SpellCheckerFactory, nullptr, CLSCTX_INPROC_SERVER, IID_ISpellCheckerFactory,
+    if (FAILED(CoCreateInstance(kSpellFactoryClsid, nullptr, CLSCTX_INPROC_SERVER, kSpellFactoryIid,
                                 reinterpret_cast<void **>(&f))))
         return nullptr;
     return f;
