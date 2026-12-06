@@ -1,5 +1,6 @@
 #include "core/Document.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <cmath>
@@ -93,7 +94,34 @@ void Document::open(const QString &path)
     fz_context *c = ctx();
     QByteArray yol = utf8(QFileInfo(path).absoluteFilePath());
     fz_document *d = nullptr;
-    muCall(c, [&] { d = fz_open_document(c, yol.constData()); });
+    // Dosyayı belleğe alarak aç: Windows'ta açık dosya kilitlenir ve aynı yola kaydetme / yeniden yazma
+    // ("Dosya yazılamadı. Başka bir programda açık olabilir.") başarısız olur.
+    QByteArray tum;
+    {
+        QFile f(QFileInfo(path).absoluteFilePath());
+        if (f.open(QIODevice::ReadOnly))
+            tum = f.readAll();
+    }
+    if (!tum.isEmpty()) {
+        fz_buffer *b = nullptr;
+        fz_var(b);
+        muCall(c, [&] {
+            fz_try(c) {
+                b = fz_new_buffer_from_copied_data(c, reinterpret_cast<const unsigned char *>(tum.constData()), size_t(tum.size()));
+                d = fz_open_document_with_buffer(c, yol.constData(), b);
+            }
+            fz_always(c) {
+                fz_drop_buffer(c, b);
+            }
+            fz_catch(c) {
+                fz_rethrow(c);
+            }
+        });
+        tum.clear();
+        tum.squeeze();
+    } else {
+        muCall(c, [&] { d = fz_open_document(c, yol.constData()); });
+    }
 
     if (!pdf_specifics(c, d)) {
         // PDF değil: açmadan önce PDF'ye çevir (düzenlenebilmesi için)
@@ -324,7 +352,7 @@ void Document::saveDirect(const QString &path, const SaveOptions &opt)
     QFile::remove(hedef);
     if (!QFile::rename(gecici, hedef)) {
         QFile::remove(gecici);
-        throw MuError("Dosya yazılamadı. Başka bir programda açık olabilir.");
+        throw MuError(("Dosya yazılamadı. Başka bir programda açık olabilir: " + QDir::toNativeSeparators(hedef)).toStdString());
     }
     m_path = hedef;
     m_modified = false;
