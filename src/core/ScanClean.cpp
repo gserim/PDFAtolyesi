@@ -195,7 +195,7 @@ double detectSkew(const QImage &image, double maxAngle, double *confidence)
     std::vector<double> hist(static_cast<size_t>(kova), 0.0);
     auto skor = [&](double derece) {
         std::fill(hist.begin(), hist.end(), 0.0);
-        const double r = derece * M_PI / 180.0, c = std::cos(r), s = std::sin(r);
+        const double r = derece * 3.14159265358979323846 / 180.0, c = std::cos(r), s = std::sin(r);
         // saat yönünde eğik metin: dönüş sonrası satır = y*c - x*s
         const double ofs = g.width() * std::abs(s) + 2;
         for (const Nokta &p : nk) {

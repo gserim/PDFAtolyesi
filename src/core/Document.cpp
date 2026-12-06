@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QThread>
 #include <QFileInfo>
 #include <cmath>
 #include <cstring>
@@ -349,10 +350,30 @@ void Document::saveDirect(const QString &path, const SaveOptions &opt)
         QFile::remove(gecici);
         throw;
     }
-    QFile::remove(hedef);
-    if (!QFile::rename(gecici, hedef)) {
+    // Windows'ta virüs tarayıcısı / dizinleyici yeni yazılan dosyayı kısa süre tutabilir: birkaç kez dene.
+    QString hataAyrinti;
+    bool tamam = false;
+    for (int deneme = 0; deneme < 25 && !tamam; ++deneme) {
+        if (deneme > 0)
+            QThread::msleep(120);
+        if (QFile::exists(hedef) && !QFile::remove(hedef))
+            continue;
+        QFile f(gecici);
+        tamam = f.rename(hedef);
+        if (!tamam)
+            hataAyrinti = f.errorString();
+    }
+    if (!tamam) {
+        // son çare: üzerine kopyala
+        QFile::remove(hedef);
+        tamam = QFile::copy(gecici, hedef);
+        if (tamam)
+            QFile::remove(gecici);
+    }
+    if (!tamam) {
         QFile::remove(gecici);
-        throw MuError(("Dosya yazılamadı. Başka bir programda açık olabilir: " + QDir::toNativeSeparators(hedef)).toStdString());
+        throw MuError(("Dosya yazılamadı. Başka bir programda açık olabilir: " + QDir::toNativeSeparators(hedef) +
+                       (hataAyrinti.isEmpty() ? QString() : " (" + hataAyrinti + ")")).toStdString());
     }
     m_path = hedef;
     m_modified = false;
